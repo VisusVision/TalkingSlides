@@ -76,7 +76,8 @@ jobs:
         run: pip-audit -r services/api/requirements.txt
 
   frontend:
-    runs-on: ubuntu-latest
+    # The locked Playwright version requires a supported Chromium runner.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
