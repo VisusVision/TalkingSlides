@@ -398,6 +398,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.clone_url.setAccessibleName("Clone repository URL")
         self.clone_ref = QtWidgets.QLineEdit(DEFAULT_REPOSITORY_REF)
         self.clone_ref.setAccessibleName("Clone branch or ref")
+        self.clone_ref.setPlaceholderText("Repository default branch")
         destination_row = QtWidgets.QHBoxLayout()
         self.clone_destination = QtWidgets.QLineEdit(
             os.fspath(Path.home() / "TalkingSlides")
@@ -890,7 +891,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             return
         preview = (
             f"{sanitized_repository_url(request.repository_url)}\n"
-            f"Branch: {request.ref}\n\n"
+            f"Branch: {request.ref or 'repository default'}\n\n"
             f"New checkout: {request.destination.absolute()}\n\n"
             "The assistant downloads and verifies the selected branch before placing it here."
         )

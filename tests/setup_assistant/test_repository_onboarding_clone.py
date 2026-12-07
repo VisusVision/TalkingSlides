@@ -43,7 +43,9 @@ class CloneRunner:
     def run(self, spec, cancel_event=None, output_callback=None):
         self.specs.append(spec)
         if 'rev-parse' in spec.argv or 'symbolic-ref' in spec.argv:
-            output = 'main' if 'symbolic-ref' in spec.argv else '1' * 40
+            output = '1' * 40
+            if 'symbolic-ref' in spec.argv:
+                output = 'refs/remotes/origin/main' if spec.argv[-1] == 'refs/remotes/origin/HEAD' else 'main'
             return CommandResult(spec.argv, str(spec.cwd), 0, output, '', 1)
         destination = Path(spec.argv[-1])
         destination.mkdir(parents=True, exist_ok=True)
@@ -157,6 +159,17 @@ def test_successful_clone_uses_argument_array_and_validates(tmp_path: Path) -> N
         "--branch", "main", "--single-branch", "--", request.repository_url,
     )
     assert progress
+
+
+def test_clone_without_ref_uses_and_checks_the_remote_default(tmp_path: Path) -> None:
+    runner = CloneRunner()
+    request = CloneRequest(tmp_path / "default-branch")
+    result = CloneManager(runner, git_executable="git").execute(request, confirmed=True)
+
+    assert result.ok
+    assert "--branch" not in runner.specs[0].argv
+    assert any(spec.argv[-2:] == ("symbolic-ref", "refs/remotes/origin/HEAD") for spec in runner.specs)
+    assert any(spec.argv[-2:] == ("--verify", "refs/remotes/origin/main") for spec in runner.specs)
 
 
 def test_failed_and_cancelled_clones_leave_the_destination_absent(tmp_path: Path) -> None:

@@ -19,7 +19,7 @@ from .reports.sanitize import sanitize_text
 from .runner import CommandResult, CommandRunner, CommandSpec
 
 DEFAULT_REPOSITORY_URL = PUBLIC_REPOSITORY_URL
-DEFAULT_REPOSITORY_REF = "main"
+DEFAULT_REPOSITORY_REF = ""
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,9 @@ class CloneManager:
             return "Git is unavailable. Install Git, then reopen the assistant."
         if not PUBLIC_REPOSITORY_PATTERN.fullmatch(request.repository_url):
             return "Use the public HTTPS VisusVision/TalkingSlides repository URL."
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", request.ref) or ".." in request.ref:
+        if request.ref and (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}", request.ref) or ".." in request.ref
+        ):
             return "A safe branch name is required."
         try:
             destination = _destination(request.destination)
@@ -117,10 +119,11 @@ class CloneManager:
     def command(self, request: CloneRequest, staging: Path) -> tuple[str, ...]:
         if not self.git_executable:
             raise FileNotFoundError("Git is unavailable.")
+        branch_option = ("--branch", request.ref) if request.ref else ()
         return (
             self.git_executable, "-c", "http.followRedirects=false",
             "-c", "core.symlinks=false", "clone", "--template=", "--progress",
-            "--branch", request.ref, "--single-branch", "--",
+            *branch_option, "--single-branch", "--",
             PUBLIC_REPOSITORY_URL, os.fspath(staging),
         )
 
@@ -141,17 +144,27 @@ class CloneManager:
         result = self.runner.run(self._git_spec(
             (self.git_executable, "rev-parse", "--verify", "HEAD"), checkout, 10,
         ), cancel_event)
-        tracking = self.runner.run(self._git_spec(
-            (self.git_executable, "rev-parse", "--verify", f"refs/remotes/origin/{request.ref}"), checkout, 10,
-        ), cancel_event)
         branch = self.runner.run(self._git_spec(
             (self.git_executable, "symbolic-ref", "--short", "HEAD"), checkout, 10,
+        ), cancel_event)
+        expected_branch = request.ref
+        if not expected_branch:
+            origin_head = self.runner.run(self._git_spec(
+                (self.git_executable, "symbolic-ref", "refs/remotes/origin/HEAD"), checkout, 10,
+            ), cancel_event)
+            remote_prefix = "refs/remotes/origin/"
+            remote_ref = origin_head.stdout.strip()
+            if not origin_head.ok or not remote_ref.startswith(remote_prefix):
+                raise ValueError("Clone validation failed. The origin default branch could not be verified.")
+            expected_branch = remote_ref.removeprefix(remote_prefix)
+        tracking = self.runner.run(self._git_spec(
+            (self.git_executable, "rev-parse", "--verify", f"refs/remotes/origin/{expected_branch}"), checkout, 10,
         ), cancel_event)
         if (
             not all(item.ok for item in (result, tracking, branch))
             or not re.fullmatch(r"[0-9a-f]{40}", result.stdout.strip())
             or result.stdout.strip() != tracking.stdout.strip()
-            or branch.stdout.strip() != request.ref
+            or branch.stdout.strip() != expected_branch
         ):
             raise ValueError("Clone validation failed. Checked-out branch or commit did not match origin.")
 
