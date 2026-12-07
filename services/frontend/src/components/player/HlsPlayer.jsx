@@ -217,12 +217,8 @@ export default function HlsPlayer({
 
   const availableTracks = useMemo(() => {
     const byKey = new Map();
-    for (const rawTrack of subtitleTracks || []) {
-      const track = normalizeTrack(rawTrack);
-      if (track) byKey.set(track.key, track);
-    }
     const originalVttUrl = vttUrlForLesson(lesson);
-    if (!byKey.has('original') && originalVttUrl) {
+    if (originalVttUrl) {
       byKey.set('original', {
         key: 'original',
         language_code: 'original',
@@ -232,6 +228,10 @@ export default function HlsPlayer({
         is_original: true,
         vtt_url: originalVttUrl,
       });
+    }
+    for (const rawTrack of subtitleTracks || []) {
+      const track = normalizeTrack(rawTrack);
+      if (track && (track.key !== 'original' || !originalVttUrl)) byKey.set(track.key, track);
     }
     const original = byKey.get('original');
     const translated = Array.from(byKey.values())
