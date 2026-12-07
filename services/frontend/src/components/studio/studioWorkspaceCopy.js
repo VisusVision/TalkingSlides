@@ -106,6 +106,7 @@ const STUDIO_WORKSPACE_MESSAGES = {
     creatorPreviewInWatch: 'Preview In Watch',
   },
   tr: {
+    slideCount: 'slayt',
     slides: 'Slaytlar',
     slidesHint: 'Düzenlemek için bir slayt seçin',
     loadingSlides: 'Slaytlar yükleniyor',
@@ -793,6 +794,13 @@ const STUDIO_WORKSPACE_MESSAGES = {
     creatorPreviewInWatch: '在 Watch 中预览',
   },
   ar: {
+    slideCount: 'شرائح',
+    inspector: 'المفتش',
+    inspectorHint: 'أدوات الشريحة المحددة',
+    saved: 'تم الحفظ',
+    unsavedChanges: 'تغييرات غير محفوظة',
+    upToDate: 'محدّث',
+    neverSaved: 'لم يُحفظ بعد',
     renderStatus: 'حالة التصيير',
     renderReady: 'جاهز',
     renderProcessing: 'قيد المعالجة',

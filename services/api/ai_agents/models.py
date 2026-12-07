@@ -178,6 +178,8 @@ class AdminReviewRequest(models.Model):
             models.Index(fields=["requested_by", "status"]),
         ]
 
+    draft_revision = models.PositiveBigIntegerField(null=True, editable=False)
+
     def __str__(self):
         return f"AdminReviewRequest project={self.project_id} status={self.status}"
 
@@ -286,3 +288,26 @@ class ModerationAuditEvent(models.Model):
 
     def __str__(self):
         return f"ModerationAuditEvent project={self.project_id} action={self.action}"
+
+class VisualOutageReview(models.Model):
+    """A scoped render decision. The original provider run remains immutable."""
+
+    project = models.ForeignKey("core.Project", on_delete=models.CASCADE, related_name="visual_outage_reviews")
+    run = models.ForeignKey(AgentRun, on_delete=models.PROTECT)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    manifest = models.JSONField()
+    manifest_hash = models.CharField(max_length=64)
+    scope = models.CharField(max_length=32, default="render_visual_outage")
+    status = models.CharField(max_length=16, default="open")
+    reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True)
+    expires_at = models.DateTimeField(null=True)
+    revoked_at = models.DateTimeField(null=True)
+    revoked_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
+    revocation_reason = models.TextField(blank=True)
+    viewed_assets = models.JSONField(default=dict)
+
+    class Meta:
+        permissions = [("decide_visual_outage_review", "Can decide visual outage reviews")]

@@ -83,14 +83,6 @@ vi.mock('../components/player/UnavailableStage', () => ({
   default: ({ message }) => <div>{message}</div>,
 }));
 
-vi.mock('../components/player/ChapterList', () => ({
-  default: ({ chapters }) => (
-    <div data-testid="chapters">
-      {chapters.map((chapter) => <span key={chapter.id}>{chapter.title}</span>)}
-    </div>
-  ),
-}));
-
 vi.mock('../components/player/TranscriptPanel', () => ({
   default: ({ lines, onJump }) => (
     <div data-testid="transcript">
@@ -197,6 +189,21 @@ describe('public Watch transcript data flow', () => {
     expect(host).toHaveTextContent('Public comment');
     expect(host.querySelector('[data-testid="video-stage"]')).toHaveTextContent('Public lesson');
     expect(mocks.fetchProjectTranscript).not.toHaveBeenCalled();
+
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  it('lets learners expand chapter links that repeat the transcript timestamps', async () => {
+    const { host, root } = await renderWatch();
+    const toggle = host.querySelector('button[aria-label="Expand chapters"]');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const chapters = document.getElementById(toggle.getAttribute('aria-controls'));
+    expect(chapters).not.toBeVisible();
+    await act(async () => toggle.click());
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(chapters).toBeVisible();
+    expect(chapters.querySelector('button')).toHaveTextContent('0:00');
 
     await act(async () => root.unmount());
     host.remove();

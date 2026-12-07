@@ -70,11 +70,11 @@ function findLabel(host, text) {
 async function openVoiceSampleModal(host) {
   let voiceSampleButton = findButton(host, 'Voice Sample');
   if (!voiceSampleButton) {
-    const avatarSectionButton = findButton(host, 'Voice and avatar samples');
+    const avatarSectionButton = host.querySelector('[data-settings-category="avatar"]');
     expect(avatarSectionButton).toBeTruthy();
 
     await act(async () => {
-      avatarSectionButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      avatarSectionButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     });
     voiceSampleButton = findButton(host, 'Voice Sample');
   }
@@ -89,11 +89,11 @@ async function openVoiceSampleModal(host) {
 async function openAvatarPreviewModal(host) {
   let avatarPreviewButton = findButton(host, 'Avatar Preview');
   if (!avatarPreviewButton) {
-    const avatarSectionButton = findButton(host, 'Voice and avatar samples');
+    const avatarSectionButton = host.querySelector('[data-settings-category="avatar"]');
     expect(avatarSectionButton).toBeTruthy();
 
     await act(async () => {
-      avatarSectionButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      avatarSectionButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     });
     avatarPreviewButton = findButton(host, 'Avatar Preview');
   }
@@ -286,19 +286,19 @@ describe('Settings theme controls', () => {
   it('removes the duplicate current theme summary but keeps theme switching', async () => {
     const { host, root } = await renderSettings();
 
-    expect(host.textContent).toContain('Theme mode');
+    expect(host.textContent).toContain('Theme & accent color');
     expect(host.textContent).not.toContain('Current Theme');
     expect(host.textContent).not.toContain('Support content');
     expect(host.textContent).not.toContain('Open Help');
 
-    const themeModeButton = findButton(host, 'Theme mode');
+    const themeModeButton = host.querySelector('[data-settings-category="theme"]');
     expect(themeModeButton).toBeTruthy();
 
     await act(async () => {
-      themeModeButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      themeModeButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     });
 
-    const darkButton = findButton(host, 'Dark');
+    const darkButton = host.querySelector('input[name="theme-mode"][value="dark"]');
     expect(darkButton).toBeTruthy();
 
     await act(async () => {
@@ -311,14 +311,14 @@ describe('Settings theme controls', () => {
     host.remove();
   });
 
-  it('persists the continue-next playback setting from Playback/Accessibility', async () => {
+  it('persists the continue-next playback setting from Playback', async () => {
     const { host, root } = await renderSettings();
 
-    const playbackButton = findButton(host, 'Playback & accessibility');
+    const playbackButton = host.querySelector('[data-settings-category="playback"]');
     expect(playbackButton).toBeTruthy();
 
     await act(async () => {
-      playbackButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      playbackButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     });
 
     const continueNextLabel = findLabel(host, 'Continue to next lesson');
@@ -450,7 +450,7 @@ describe('Settings theme controls', () => {
     capabilityMockState.avatarEnabled = true;
     const { host, root } = await renderSettings({ user: studentUser });
 
-    expect(findButton(host, 'Voice and avatar samples')).toBeFalsy();
+    expect(host.querySelector('[data-settings-category="avatar"]')).toBeNull();
     expect(host.textContent).not.toContain('Avatar Preferences');
     expect(host.textContent).not.toContain('Voice Sample');
     expect(apiMocks.fetchAvatarProfile).not.toHaveBeenCalled();

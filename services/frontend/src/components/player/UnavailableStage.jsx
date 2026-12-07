@@ -1,5 +1,6 @@
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
-import SurfaceCard from '../ui/SurfaceCard';
+import EmptyState from '../ui/EmptyState';
+import { useI18n } from '../../i18n/I18nProvider';
 import { PLAYER_MODES } from './playerMode';
 
 function defaultMessageFor(mode, reason) {
@@ -14,26 +15,22 @@ function defaultMessageFor(mode, reason) {
 }
 
 export default function UnavailableStage({ message = '', reason = '', mode = PLAYER_MODES.UNAVAILABLE }) {
+  const { t } = useI18n();
   const isProtected = mode === PLAYER_MODES.DRM_SHAKA
     || String(reason || '').startsWith('drm')
     || reason === 'eme_unavailable';
   const Icon = isProtected ? ShieldAlert : AlertTriangle;
   const displayMessage = String(message || '').trim() || defaultMessageFor(mode, reason);
-  const reasonLabel = String(reason || '').trim().replace(/_/g, ' ');
+  const reasonLabel = String(reason || '').trim();
 
   return (
-    <SurfaceCard elevated className="space-y-4 p-4 sm:p-5">
-      <div className="flex aspect-video items-center justify-center rounded-xl bg-[color:var(--video-stage-bg)] p-6 text-center text-[color:var(--media-text-on-image)]">
-        <div className="max-w-xl space-y-3">
-          <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-black/35">
-            <Icon size={22} />
-          </span>
-          <p className="text-base font-semibold">{displayMessage}</p>
-          {reasonLabel && (
-            <p className="text-xs opacity-75">Reason: {reasonLabel}</p>
-          )}
-        </div>
-      </div>
-    </SurfaceCard>
+    <EmptyState contained icon={Icon} title={t('ux2.watchUnavailable')} description={displayMessage}>
+      {reasonLabel && (
+        <details className="text-xs text-[var(--text-secondary)]">
+          <summary className="focus-ring min-h-8 cursor-pointer rounded-control px-2 py-2 font-semibold">{t('ux2.playbackDetails')}</summary>
+          <p dir="auto" className="mt-2 [overflow-wrap:anywhere]">{reasonLabel}</p>
+        </details>
+      )}
+    </EmptyState>
   );
 }

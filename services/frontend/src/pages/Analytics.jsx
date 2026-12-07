@@ -10,6 +10,7 @@ import {
   Gauge,
   Lightbulb,
   MessageSquare,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -31,6 +32,7 @@ import Select from '../components/ui/Select';
 import { PageContainer, PageHeader, PageToolbar } from '../components/ui/PageLayout';
 import { usePageLoading } from '../components/ui/PageLoading';
 import Skeleton from '../components/ui/Skeleton';
+import { useI18n } from '../i18n/I18nProvider';
 import { canAccessStudio } from '../lib/auth';
 import { featureEnabled, useCapabilities } from '../lib/capabilities';
 import { copyTextToClipboard } from '../utils/clipboard';
@@ -403,8 +405,8 @@ function TrendBadge({ value }) {
   return (
     <span className={`rounded-full px-2 py-1 text-[0.68rem] font-semibold ${
       positive
-        ? 'bg-emerald-400/15 text-emerald-400'
-        : 'bg-rose-400/15 text-rose-300'
+        ? 'bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
+        : 'bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]'
     }`}>
       {positive ? '+' : ''}{numeric.toFixed(1)}%
     </span>
@@ -481,11 +483,11 @@ export function analyticsProviderStatusLabel(report) {
 function analyticsProviderStatusTone(report) {
   const label = analyticsProviderStatusLabel(report);
   if (label === 'No report yet') return 'bg-[color:var(--surface-muted)]/45 text-[var(--text-secondary)]';
-  if (label === 'AI provider disabled') return 'bg-amber-400/15 text-amber-300';
+  if (label === 'AI provider disabled') return 'bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]';
   if (label === 'Partial Ollama insight with heuristic fallback' || label === 'Heuristic fallback shown') {
-    return 'bg-amber-400/15 text-amber-300';
+    return 'bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]';
   }
-  return 'bg-emerald-400/15 text-emerald-300';
+  return 'bg-[var(--status-success-bg)] text-[var(--status-success-fg)]';
 }
 
 function analyticsReportHasUsableResult(report) {
@@ -644,10 +646,10 @@ function AnalyticsEnhancementLabel({ report }) {
   const label = analyticsEnhancementLabelText(report);
   if (!label) return null;
   const className = failed
-    ? 'bg-amber-400/15 text-amber-300'
+    ? 'bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]'
     : pending
-      ? 'bg-sky-400/15 text-sky-300'
-      : 'bg-emerald-400/15 text-emerald-300';
+      ? 'bg-[var(--status-info-bg)] text-[var(--status-info-fg)]'
+      : 'bg-[var(--status-success-bg)] text-[var(--status-success-fg)]';
   return (
     <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${className}`}>
       {label}
@@ -713,10 +715,10 @@ function RiskBadge({ level, outputLanguage = 'en' }) {
   const normalized = String(level || '').toLowerCase();
   const normalizedLanguage = String(outputLanguage || '').toLowerCase();
   const className = normalized === 'high'
-    ? 'bg-rose-400/15 text-rose-300'
+    ? 'bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]'
     : normalized === 'low'
-      ? 'bg-emerald-400/15 text-emerald-300'
-      : 'bg-amber-400/15 text-amber-300';
+      ? 'bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
+      : 'bg-[var(--status-warning-bg)] text-[var(--status-warning-fg)]';
   const label = normalizedLanguage === 'tr'
     ? { high: 'Yüksek risk', medium: 'Orta risk', low: 'Düşük risk' }[normalized] || 'Risk bekleniyor'
     : normalized ? `${normalized.charAt(0).toUpperCase()}${normalized.slice(1)} risk` : 'Risk pending';
@@ -1077,7 +1079,7 @@ function AnalyticsDashboardSkeleton({ intelligenceFeatureEnabled }) {
           <Skeleton className="h-5 w-40" rounded="full" />
           <Skeleton className="mt-2 h-3 w-52" rounded="full" />
         </div>
-        <div className="overflow-x-auto">
+        <div tabIndex={0} className="focus-ring rounded-control overflow-x-auto">
           <table className="min-w-full text-left">
             <tbody>
               {Array.from({ length: 4 }, (_, index) => (
@@ -1108,6 +1110,7 @@ function AnalyticsDashboardSkeleton({ intelligenceFeatureEnabled }) {
 }
 
 export default function Analytics({ user }) {
+  const { t } = useI18n();
   const location = useLocation();
   const { capabilities } = useCapabilities();
   const intelligenceFeatureEnabled = featureEnabled(capabilities, 'intelligence');
@@ -1316,17 +1319,6 @@ export default function Analytics({ user }) {
       .catch(() => setCategories([]));
   }, [canCreateLesson]);
 
-  useEffect(() => {
-    const handleCreateLessonRequest = () => {
-      if (canCreateLesson) {
-        setCreateModalOpen(true);
-      }
-    };
-
-    window.addEventListener('visus:create-lesson-request', handleCreateLessonRequest);
-    return () => window.removeEventListener('visus:create-lesson-request', handleCreateLessonRequest);
-  }, [canCreateLesson]);
-
   const handleCreateLesson = async ({
     file,
     coverFile,
@@ -1437,11 +1429,17 @@ export default function Analytics({ user }) {
   const showInitialAnalyticsSkeleton = loading && stats.isEmpty && !error;
 
   return (
-    <PageContainer width="wide" gap="lg" motion="enter" aria-busy={loading}>
+    <PageContainer width="wide" gap="md" motion="enter" aria-busy={loading}>
       <PageHeader
         title="Performance Overview"
         titleSize="headline"
         description="Real engagement signals from lesson progress, likes, and comments."
+        actions={canCreateLesson && (
+          <Button onClick={() => setCreateModalOpen(true)}>
+            <Plus size={17} aria-hidden="true" />
+            {t('navigation.createLesson')}
+          </Button>
+        )}
         motion="fade"
       />
 
@@ -1472,13 +1470,14 @@ export default function Analytics({ user }) {
             </label>
           )}
 
-          <div className="inline-flex items-center gap-1 rounded-full border border-[color:var(--border-subtle)] bg-[var(--surface-elevated)] p-1">
+          <div className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-control border border-[color:var(--border-subtle)] bg-[var(--surface-elevated)] p-1">
             {RANGE_OPTIONS.map((option) => (
               <button
                 key={option.key}
                 type="button"
                 onClick={() => setRangeKey(option.key)}
-                className={`focus-ring motion-interactive rounded-full px-4 py-2 text-xs font-semibold active:scale-[0.98] ${
+                aria-pressed={rangeKey === option.key}
+                className={`focus-ring motion-interactive rounded-control px-3 py-2 text-xs font-semibold active:scale-[0.98] ${
                   rangeKey === option.key
                     ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--surface-container-high)] hover:text-[var(--text-primary)]'
@@ -1514,7 +1513,7 @@ export default function Analytics({ user }) {
       ) : (
         <>
       {!loading && stats.isEmpty && !error && (
-        <SurfaceCard variant="accent" padding="lg">
+        <SurfaceCard padding="md">
           <EmptyState
             icon={Gauge}
             title="No analytics yet"
@@ -1557,7 +1556,7 @@ export default function Analytics({ user }) {
           </SurfaceCard.Header>
           <Link
             to="/moderation"
-            className="focus-ring motion-interactive inline-flex h-10 items-center justify-center rounded-full bg-[image:var(--accent-gradient)] px-4 text-sm font-bold text-white active:scale-[0.98]"
+            className="focus-ring motion-interactive inline-flex h-10 items-center justify-center rounded-full bg-[image:var(--accent-gradient)] px-4 text-sm font-bold text-[var(--accent-inverse)] active:scale-[0.98]"
           >
             Open Moderation
           </Link>
@@ -1583,7 +1582,7 @@ export default function Analytics({ user }) {
           hint={stats.meta?.estimated_metrics ? 'Estimated from progress.' : 'Recorded watch time.'}
           emptyHint="No watch time yet"
         />
-        <SurfaceCard className="flex min-h-[10.5rem] items-center justify-between gap-4">
+        <SurfaceCard className="flex min-h-32 items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-400/15 text-indigo-300">
@@ -1668,7 +1667,7 @@ export default function Analytics({ user }) {
             <SurfaceCard.Description className="text-xs">Engagement by owned lesson category</SurfaceCard.Description>
           </SurfaceCard.Header>
           {stats.categoryBreakdown.length > 0 ? (
-            <div data-testid="analytics-category-list" className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+            <div data-testid="analytics-category-list" tabIndex={0} className="focus-ring min-h-0 flex-1 space-y-4 overflow-y-auto rounded-control pe-1">
               {stats.categoryBreakdown.length <= 6 && (
                 <CategoryDonut categories={stats.categoryBreakdown} />
               )}
@@ -1716,7 +1715,7 @@ export default function Analytics({ user }) {
                       <p className="line-clamp-2 text-sm font-semibold text-[var(--text-primary)]">{lesson.title}</p>
                       <span className={`shrink-0 rounded-full px-2 py-1 text-[0.68rem] font-semibold ${
                         lesson.progressPct > 0
-                          ? 'bg-emerald-400/15 text-emerald-300'
+                          ? 'bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
                           : 'bg-[color:var(--surface-muted)] text-[var(--text-secondary)]'
                       }`}>
                         {lesson.progressPct > 0 ? `${percent(lesson.progressPct)} progress` : 'No progress yet'}
@@ -1786,7 +1785,7 @@ export default function Analytics({ user }) {
           <SurfaceCard.Description className="mt-1 text-xs">Creator-scoped lesson activity</SurfaceCard.Description>
         </SurfaceCard.Header>
 
-        <div className="overflow-x-auto">
+        <div tabIndex={0} className="focus-ring rounded-control overflow-x-auto">
           <table className="min-w-full text-left">
             <thead>
               <tr className="text-[0.62rem] uppercase tracking-[0.14em] text-[var(--text-secondary)]">
@@ -1846,7 +1845,7 @@ export default function Analytics({ user }) {
       </SurfaceCard>
 
       {intelligenceFeatureEnabled && (
-      <SurfaceCard variant="accent" padding="lg" className="space-y-6">
+      <SurfaceCard padding="md" className="space-y-5">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
           <div className="flex items-start gap-4">
             <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[color:var(--hover-accent-soft)] text-[var(--accent-primary)]">
@@ -1859,7 +1858,7 @@ export default function Analytics({ user }) {
                 <AnalyticsEnhancementLabel report={intelligenceReport} />
                 <IntelligenceLanguageLabel report={intelligenceReport} />
                 {intelligenceStale && (
-                  <span className="inline-flex items-center rounded-full bg-amber-400/15 px-3 py-1 text-xs font-semibold text-amber-300">
+                  <span className="inline-flex items-center rounded-full bg-[var(--status-warning-bg)] px-3 py-1 text-xs font-semibold text-[var(--status-warning-fg)]">
                     Stale
                   </span>
                 )}
@@ -1884,7 +1883,7 @@ export default function Analytics({ user }) {
               type="button"
               onClick={() => handleAnalyzeAnalytics({ force: intelligenceStale })}
               disabled={intelligenceButtonDisabled}
-              className="focus-ring motion-interactive inline-flex h-10 items-center gap-2 rounded-full bg-[image:var(--accent-gradient)] px-4 text-xs font-bold text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
+              className="focus-ring motion-interactive inline-flex h-10 items-center gap-2 rounded-full bg-[image:var(--accent-gradient)] px-4 text-xs font-bold text-[var(--accent-inverse)] active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
             >
               <RefreshCw size={14} className={(intelligenceAnalyzing || intelligenceEnhancementPending) ? 'animate-spin' : ''} />
               {intelligenceButtonLabel}
@@ -1899,7 +1898,7 @@ export default function Analytics({ user }) {
           </div>
         )}
         {intelligenceEnhancementFailed && (
-          <div className="flex items-start gap-2 rounded-2xl bg-amber-400/15 p-3 text-sm text-amber-200">
+          <div className="flex items-start gap-2 rounded-2xl bg-[var(--status-warning-bg)] p-3 text-sm text-[var(--status-warning-fg)]">
             <AlertTriangle size={16} className="mt-0.5 shrink-0" />
             <span>
               {intelligenceRefreshFailed
@@ -1930,7 +1929,7 @@ export default function Analytics({ user }) {
             {(intelligenceStale || intelligenceCompacted) && (
               <div className="rounded-2xl bg-[color:var(--surface-muted)]/25 p-3 text-sm text-[var(--text-secondary)]">
                 {intelligenceStale && (
-                  <p className="font-semibold text-amber-300">This analytics report is out of date for the selected filters.</p>
+                  <p className="font-semibold text-[var(--status-warning-fg)]">This analytics report is out of date for the selected filters.</p>
                 )}
                 {intelligenceCompacted && (
                   <p className={intelligenceStale ? 'mt-1' : ''}>Large analytics dataset summarized before analysis.</p>
@@ -2027,7 +2026,7 @@ export default function Analytics({ user }) {
 
       <SurfaceCard className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-sky-400/15 text-sky-300">
+          <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--status-info-bg)] text-[var(--status-info-fg)]">
             <Users size={18} />
           </span>
           <div>

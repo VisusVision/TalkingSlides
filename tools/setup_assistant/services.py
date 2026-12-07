@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
-import platform
 import re
 import threading
 from dataclasses import dataclass, field
@@ -11,6 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable
 
+from .compose import ComposeProject
 from .reports.sanitize import sanitize_text
 from .repository import validate_repository
 from .runner import CommandResult, CommandRunner, CommandSpec
@@ -41,6 +42,7 @@ class ServiceDefinition:
     supported_actions: tuple[str, ...] = ()
     manual_guidance: str = ""
     documentation_reference: str = ""
+    technology: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,8 @@ class ServiceSnapshot:
     details: str = ""
     exit_code: int | None = None
     assistant_owned: bool = False
+    open_ready: bool = False
+    open_url: str = ""
 
 
 @dataclass
@@ -91,7 +95,7 @@ class ServiceOperationResult:
 SERVICE_REGISTRY: tuple[ServiceDefinition, ...] = (
     ServiceDefinition(
         "postgres",
-        "PostgreSQL",
+        "Lesson database",
         "Data",
         ServiceType.COMPOSE,
         compose_service="postgres",
@@ -99,32 +103,37 @@ SERVICE_REGISTRY: tuple[ServiceDefinition, ...] = (
         configuration_requirements=("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"),
         supported_actions=("start", "stop", "restart", "logs", "pull"),
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="PostgreSQL",
     ),
     ServiceDefinition(
         "redis",
-        "Redis",
+        "Background queue and cache",
         "Data",
         ServiceType.COMPOSE,
         compose_service="redis",
         expected_ports=(6379,),
         supported_actions=("start", "stop", "restart", "logs", "pull"),
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="Redis",
     ),
     ServiceDefinition(
         "minio",
-        "MinIO",
+        "Object storage",
         "Data",
         ServiceType.COMPOSE,
+        optional=True,
         compose_service="minio",
+        compose_profile="s3",
         public_url="http://localhost:9001",
         expected_ports=(9000, 9001),
         configuration_requirements=("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"),
         supported_actions=("start", "stop", "restart", "logs", "pull"),
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="MinIO",
     ),
     ServiceDefinition(
         "api",
-        "TalkingSlides API",
+        "Application server",
         "Core",
         ServiceType.COMPOSE,
         compose_service="api",
@@ -134,10 +143,11 @@ SERVICE_REGISTRY: tuple[ServiceDefinition, ...] = (
         configuration_requirements=("SECRET_KEY", "MEDIA_TOKEN_SECRET"),
         supported_actions=("start", "stop", "restart", "logs", "build"),
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="Django API",
     ),
     ServiceDefinition(
         "frontend",
-        "TalkingSlides Web",
+        "Studio and Watch",
         "Core",
         ServiceType.COMPOSE,
         compose_service="frontend",
@@ -145,10 +155,11 @@ SERVICE_REGISTRY: tuple[ServiceDefinition, ...] = (
         expected_ports=(3000,),
         supported_actions=("start", "stop", "restart", "logs", "pull"),
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="React and Vite",
     ),
     ServiceDefinition(
         "tts_service",
-        "Text-to-Speech",
+        "Narration service",
         "Media / TTS",
         ServiceType.COMPOSE,
         compose_service="tts_service",
@@ -157,19 +168,21 @@ SERVICE_REGISTRY: tuple[ServiceDefinition, ...] = (
         expected_ports=(8001,),
         supported_actions=("start", "stop", "restart", "logs", "build"),
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="Provider depends on the selected voice configuration",
     ),
     ServiceDefinition(
         "worker",
-        "Render Worker",
+        "Video rendering",
         "Media / TTS",
         ServiceType.COMPOSE,
         compose_service="worker",
         supported_actions=("start", "stop", "restart", "logs", "build"),
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="Celery and FFmpeg",
     ),
     ServiceDefinition(
         "worker-avatar",
-        "Avatar GPU Worker",
+        "Talking avatar generation",
         "Optional integrations",
         ServiceType.COMPOSE,
         optional=True,
@@ -178,6 +191,7 @@ SERVICE_REGISTRY: tuple[ServiceDefinition, ...] = (
         supported_actions=("start", "stop", "restart", "logs", "build"),
         manual_guidance="Requires NVIDIA GPU, Docker GPU support, and provisioned avatar models.",
         documentation_reference="docs/FULL_STACK_LOCAL_RUNTIME.md",
+        technology="LivePortrait and MuseTalk",
     ),
     ServiceDefinition(
         "libretranslate",
@@ -239,7 +253,7 @@ GROUP_REGISTRY: tuple[ServiceGroup, ...] = (
         "core",
         "Core",
         "core",
-        ("postgres", "redis", "minio", "api", "frontend"),
+        ("postgres", "redis", "api", "frontend"),
         "Docker Desktop or Docker Engine with Compose v2",
         "Moderate CPU and memory; no GPU required.",
     ),
@@ -247,7 +261,7 @@ GROUP_REGISTRY: tuple[ServiceGroup, ...] = (
         "tts",
         "Media / TTS",
         "tts",
-        ("postgres", "redis", "minio", "api", "tts_service", "worker", "frontend"),
+        ("postgres", "redis", "api", "tts_service", "worker", "frontend"),
         "Core requirements plus provisioned TTS image/model cache",
         "Higher memory and CPU use.",
     ),
@@ -255,7 +269,7 @@ GROUP_REGISTRY: tuple[ServiceGroup, ...] = (
         "translation",
         "Optional translation",
         "translation",
-        ("postgres", "redis", "minio", "api", "frontend", "libretranslate"),
+        ("postgres", "redis", "api", "frontend", "libretranslate"),
         "Core requirements and network access for an explicit image pull if unavailable",
         "Additional memory; no GPU required.",
         optional=True,
@@ -264,7 +278,7 @@ GROUP_REGISTRY: tuple[ServiceGroup, ...] = (
         "avatar",
         "Avatar",
         "avatar",
-        ("postgres", "redis", "minio", "api", "tts_service", "worker", "worker-avatar", "frontend"),
+        ("postgres", "redis", "api", "tts_service", "worker", "worker-avatar", "frontend"),
         "NVIDIA GPU, Docker GPU runtime, avatar-capable image, and local model bundle",
         "High GPU, disk, and memory use. Can consume queued avatar work.",
         optional=True,
@@ -276,7 +290,6 @@ GROUP_REGISTRY: tuple[ServiceGroup, ...] = (
         (
             "postgres",
             "redis",
-            "minio",
             "api",
             "tts_service",
             "worker",
@@ -373,17 +386,11 @@ def available_service_groups(repository: Path) -> tuple[ServiceGroup, ...]:
     validation = validate_repository(repository)
     if not validation.valid:
         return ()
-    script = (validation.path / "scripts" / "windows-runtime.ps1").read_text(encoding="utf-8")
-    match = re.search(r"\$ValidProfiles\s*=\s*@\((?P<profiles>[^)]+)\)", script)
-    if not match:
-        return ()
-    profiles = set(re.findall(r'"([^"]+)"', match.group("profiles")))
     compose_services = discover_compose_services(validation.path)
     return tuple(
         group
         for group in GROUP_REGISTRY
-        if group.profile in profiles
-        and all(service_id in compose_services for service_id in group.service_ids)
+        if all(service_id in compose_services for service_id in group.service_ids)
     )
 
 
@@ -405,14 +412,7 @@ class ServiceController:
     def _compose_base(self, definition: ServiceDefinition) -> list[str]:
         if not self.repository:
             raise ValueError("Repository required")
-        argv = [
-            "docker",
-            "compose",
-            "-f",
-            os.fspath(self.repository / "infra" / "docker-compose.yml"),
-            "--project-directory",
-            os.fspath(self.repository),
-        ]
+        argv = ComposeProject(self.repository).base()
         if definition.compose_profile:
             argv.extend(("--profile", definition.compose_profile))
         return argv
@@ -429,16 +429,16 @@ class ServiceController:
         service = definition.compose_service
         commands: list[list[str]]
         if action == "start":
-            commands = [[*base, "up", "-d", "--no-build", "--pull", "never", service]]
+            commands = [[*base, "up", "-d", "--no-build", "--pull", "never", "--no-recreate", service]]
         elif action == "stop":
             commands = [[*base, "stop", service]]
         elif action == "restart":
             commands = [
                 [*base, "stop", service],
-                [*base, "up", "-d", "--no-build", "--pull", "never", service],
+                [*base, "up", "-d", "--no-build", "--pull", "never", "--no-recreate", service],
             ]
         elif action == "status":
-            commands = [[*base, "ps", "--format", "json", service]]
+            commands = [[*base, "ps", "--all", "--no-trunc", "--format", "json", service]]
         elif action == "logs":
             bounded_tail = min(max(int(tail), 1), 500)
             commands = [[*base, "logs", "--no-color", "--timestamps", "--tail", str(bounded_tail), service]]
@@ -449,7 +449,7 @@ class ServiceController:
         else:
             raise ValueError(f"Unsupported service action: {action}")
         timeout = 900 if action in {"pull", "build"} else (120 if action in {"start", "stop", "restart"} else 30)
-        return tuple(CommandSpec.create(argv, cwd=self.repository, timeout_seconds=timeout) for argv in commands)
+        return tuple(ComposeProject(self.repository).spec(argv, timeout=timeout) for argv in commands)
 
     def preview(self, service_id: str, action: str) -> tuple[str, ...]:
         return tuple(
@@ -459,7 +459,7 @@ class ServiceController:
 
     def _begin(self, service_id: str) -> bool:
         with self._active_lock:
-            if service_id in self._active:
+            if self._active:
                 return False
             self._active.add(service_id)
             return True
@@ -472,7 +472,7 @@ class ServiceController:
         with self._active_lock:
             return service_id in self._active
 
-    def execute(self, service_id: str, action: str, *, confirmed: bool) -> ServiceOperationResult:
+    def execute(self, service_id: str, action: str, *, confirmed: bool, cancel_event=None) -> ServiceOperationResult:
         definition = self.definition(service_id)
         if action in {"start", "stop", "restart", "pull", "build"} and not confirmed:
             return ServiceOperationResult(service_id, action, False, error="Explicit confirmation is required.")
@@ -482,8 +482,14 @@ class ServiceController:
             return ServiceOperationResult(service_id, action, False, error="A conflicting operation is already running.")
         results: list[CommandResult] = []
         try:
-            for spec in self.command_specs(service_id, action):
-                result = self.runner.run(spec)
+            self.command_specs(service_id, action)
+            if definition.compose_service not in discover_compose_services(self.repository):
+                raise ValueError("This checkout does not declare the selected service.")
+            project = ComposeProject(self.repository)
+            for phase in (("stop", "start") if action == "restart" else (action,)):
+                result = project.execute(
+                    self.runner, self._compose_base(definition), phase, (definition.compose_service,), cancel_event,
+                )
                 results.append(result)
                 if not result.ok:
                     break
@@ -541,8 +547,14 @@ class ServiceController:
             result.summary,
         )
 
-    def inspect(self, service_id: str) -> ServiceSnapshot:
+    def inspect(self, service_id: str, cancel_event=None) -> ServiceSnapshot:
         definition = self.definition(service_id)
+        if definition.service_type is ServiceType.COMPOSE and self.repository:
+            try:
+                if definition.compose_service not in discover_compose_services(self.repository):
+                    return ServiceSnapshot(definition, ServiceStatus.BLOCKED, "This checkout does not declare the service.")
+            except (OSError, ValueError) as exc:
+                return ServiceSnapshot(definition, ServiceStatus.BLOCKED, sanitize_text(str(exc)))
         if definition.service_type is ServiceType.HOST and service_id == "ollama":
             from .ollama import OllamaManager
 
@@ -577,7 +589,9 @@ class ServiceController:
         if definition.repository_required and not self.repository:
             return ServiceSnapshot(definition, ServiceStatus.BLOCKED, "Repository required")
         try:
-            result = self.runner.run(self.command_specs(service_id, "status")[0])
+            project = ComposeProject(self.repository)
+            owned = dict(project.containers(self.runner, cancel_event))
+            result = self.runner.run(self.command_specs(service_id, "status")[0], cancel_event)
         except (OSError, ValueError) as exc:
             return ServiceSnapshot(definition, ServiceStatus.BLOCKED, str(exc))
         if not result.ok:
@@ -589,10 +603,15 @@ class ServiceController:
                 exit_code=result.exit_code,
             )
         records = self._parse_compose_ps(result.stdout)
+        if result.stdout.strip() and not records and result.stdout.strip() != '[]':
+            return ServiceSnapshot(definition, ServiceStatus.UNKNOWN, "Compose status could not be read.")
+        expected = {item for item, service in owned.items() if service == definition.compose_service}
+        if {record.get('ID') for record in records} != expected:
+            return ServiceSnapshot(definition, ServiceStatus.UNKNOWN, "Container state changed. Refresh status.")
         if not records:
-            status = ServiceStatus.OPTIONAL if definition.optional else ServiceStatus.STOPPED
-            explanation = "Optional service is not running." if definition.optional else "Service is stopped."
-            return ServiceSnapshot(definition, status, explanation, exit_code=result.exit_code)
+            return ServiceSnapshot(definition, ServiceStatus.STOPPED, "Service is stopped.", exit_code=result.exit_code)
+        if len(records) > 1:
+            return ServiceSnapshot(definition, ServiceStatus.UNKNOWN, "Multiple containers are present. Inspect the project in Docker.")
         record = records[0]
         state = str(record.get("State") or record.get("state") or "").lower()
         health = str(record.get("Health") or record.get("health") or "").lower()
@@ -608,19 +627,58 @@ class ServiceController:
         elif state == "running":
             status = ServiceStatus.RUNNING
             explanation = "Running."
-        elif state in {"restarting", "created"}:
-            status = ServiceStatus.DEGRADED
+        elif state == "restarting":
+            status = ServiceStatus.STARTING
+            explanation = "The container is restarting."
+        elif state == "exited" and record.get("ExitCode") not in (None, 0):
+            status = ServiceStatus.FAILED
+            explanation = f"Compose state: {state}."
+        elif state in {"created", "exited", "dead"}:
+            status = ServiceStatus.STOPPED
             explanation = f"Compose state: {state}."
         else:
-            status = ServiceStatus.STOPPED
-            explanation = f"Compose state: {state or 'stopped'}."
+            status = ServiceStatus.UNKNOWN
+            explanation = "Compose reported an unrecognized state."
+        open_url = ""
+        if status in {ServiceStatus.RUNNING, ServiceStatus.HEALTHY}:
+            if definition.service_id == "frontend":
+                frontend_origin = self._ready_url(record, 3000, "/studio")
+                if frontend_origin and self.inspect("api", cancel_event).open_ready:
+                    open_url = f"{frontend_origin}/studio"
+                else:
+                    explanation = "Running. Studio needs both the web and API readiness checks to pass."
+            elif definition.service_id == "api":
+                open_url = self._ready_url(record, 8000, "/api/v1/ready/")
         return ServiceSnapshot(
             definition,
             status,
             explanation,
-            details=json.dumps(record, sort_keys=True),
+            open_ready=bool(open_url),
+            open_url=open_url,
+            details=sanitize_text(json.dumps({key: record.get(key) for key in ('ID', 'State', 'Health', 'ExitCode', 'Publishers')}, sort_keys=True)),
             exit_code=result.exit_code,
         )
+
+    @staticmethod
+    def _ready_url(record, target_port, path) -> str:
+        ports = {
+            item["PublishedPort"]
+            for item in (record.get("Publishers") or [])
+            if item.get("TargetPort") == target_port and item.get("Protocol") == "tcp"
+            and item.get("URL") in {"0.0.0.0", "127.0.0.1"}
+            and type(item.get("PublishedPort")) is int and 0 < item["PublishedPort"] <= 65535
+        }
+        if len(ports) != 1:
+            return ""
+        port = ports.pop()
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            connection.request("GET", path)
+            return f"http://localhost:{port}" if connection.getresponse().status == 200 else ""
+        except (OSError, http.client.HTTPException):
+            return ""
+        finally:
+            connection.close()
 
     def _configured_variable_names(self) -> set[str]:
         if not self.repository:
@@ -663,11 +721,11 @@ class ServiceController:
                 records.append(item)
         return records
 
-    def inspect_all(self) -> tuple[ServiceSnapshot, ...]:
+    def inspect_all(self, cancel_event=None) -> tuple[ServiceSnapshot, ...]:
         definitions = available_service_registry(self.repository)
-        return tuple(self.inspect(item.service_id) for item in definitions)
+        return tuple(self.inspect(item.service_id, cancel_event) for item in definitions if not (cancel_event and cancel_event.is_set()))
 
-    def logs(self, service_id: str, *, tail: int = 200) -> ServiceOperationResult:
+    def logs(self, service_id: str, *, tail: int = 200, cancel_event=None) -> ServiceOperationResult:
         definition = self.definition(service_id)
         if definition.service_type is ServiceType.HOST and service_id == "ollama":
             from .ollama import OllamaManager
@@ -675,7 +733,7 @@ class ServiceController:
             text = OllamaManager.owned_logs() or "No assistant-owned Ollama startup output is available."
             result = CommandResult(("ollama", "serve"), None, 0, sanitize_text(text), "", 0)
             return ServiceOperationResult(service_id, "logs", True, (result,), outcome="Logs loaded.")
-        result = self.execute(service_id, "logs", confirmed=True)
+        result = self.execute(service_id, "logs", confirmed=True, cancel_event=cancel_event)
         if not result.command_results:
             return result
         command = result.command_results[-1]
@@ -684,74 +742,42 @@ class ServiceController:
         command.stderr = ""
         return result
 
-    def follow_logs_spec(self, service_id: str, *, tail: int = 50) -> CommandSpec:
-        definition = self.definition(service_id)
-        if definition.service_type is not ServiceType.COMPOSE:
-            raise ValueError("Live follow is only available for Docker Compose services.")
-        bounded_tail = min(max(int(tail), 1), 500)
-        argv = [
-            *self._compose_base(definition),
-            "logs",
-            "--no-color",
-            "--timestamps",
-            "--tail",
-            str(bounded_tail),
-            "--follow",
-            definition.compose_service,
-        ]
-        return CommandSpec.create(argv, cwd=self.repository, timeout_seconds=86400)
-
-    def group_specs(self, group_id: str, action: str) -> tuple[CommandSpec, ...]:
+    def _group_selection(self, group_id: str):
         if not self.repository:
             raise ValueError("Repository required")
         groups = {group.group_id: group for group in available_service_groups(self.repository)}
         if group_id not in groups:
             raise ValueError(f"Unsupported service group: {group_id}")
-        if action not in {"start", "stop"}:
-            raise ValueError(f"Unsupported group action: {action}")
         group = groups[group_id]
-        if platform.system() == "Windows":
-            argv = [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                os.fspath(self.repository / "scripts" / "windows-runtime.ps1"),
-                "-Profile",
-                group.profile,
-            ]
-            if action == "stop":
-                argv.append("-Stop")
-            return (CommandSpec.create(argv, cwd=self.repository, timeout_seconds=180),)
-        profiles: list[str] = []
+        project = ComposeProject(self.repository)
+        base = project.base()
         if "worker-avatar" in group.service_ids:
-            profiles.extend(("--profile", "avatar"))
+            base.extend(("--profile", "avatar"))
         if "libretranslate" in group.service_ids:
-            profiles.extend(("--profile", "translation"))
-        base = [
-            "docker",
-            "compose",
-            "-f",
-            os.fspath(self.repository / "infra" / "docker-compose.yml"),
-            "--project-directory",
-            os.fspath(self.repository),
-            *profiles,
-        ]
-        if action == "start":
-            argv = [*base, "up", "-d", "--no-build", "--pull", "never", *group.service_ids]
-        else:
-            argv = [*base, "stop", *group.service_ids]
-        return (CommandSpec.create(argv, cwd=self.repository, timeout_seconds=180),)
+            base.extend(("--profile", "translation"))
+        return project, base, group.service_ids
 
-    def execute_group(self, group_id: str, action: str, *, confirmed: bool) -> ServiceOperationResult:
+    def group_specs(self, group_id: str, action: str) -> tuple[CommandSpec, ...]:
+        project, base, services = self._group_selection(group_id)
+        if action == "start":
+            argv = [*base, "up", "-d", "--no-build", "--pull", "never", "--no-recreate", *services]
+        elif action == "stop":
+            argv = [*base, "stop", *services]
+        else:
+            raise ValueError(f"Unsupported group action: {action}")
+        return (project.spec(argv, timeout=120),)
+
+    def execute_group(self, group_id: str, action: str, *, confirmed: bool, cancel_event=None) -> ServiceOperationResult:
         operation_id = f"group:{group_id}"
         if not confirmed:
             return ServiceOperationResult(operation_id, action, False, error="Explicit confirmation is required.")
         if not self._begin(operation_id):
             return ServiceOperationResult(operation_id, action, False, error="A conflicting group operation is already running.")
         try:
-            results = tuple(self.runner.run(spec) for spec in self.group_specs(group_id, action))
+            if action not in {'start', 'stop'}:
+                raise ValueError('Unsupported group action.')
+            project, base, services = self._group_selection(group_id)
+            results = (project.execute(self.runner, base, action, services, cancel_event),)
         except (OSError, ValueError) as exc:
             return ServiceOperationResult(operation_id, action, False, error=str(exc))
         finally:

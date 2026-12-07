@@ -3,12 +3,26 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
+import shutil
+import stat
+import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Iterable
 
 from .resources import executable_directory
+from .runner import CommandRunner, CommandSpec
+
+PUBLIC_REPOSITORY_URL = "https://github.com/VisusVision/TalkingSlides.git"
+PUBLIC_REPOSITORY_PATTERN = re.compile(r"https://github\.com/VisusVision/TalkingSlides(?:\.git)?/?", re.I)
+CANDIDATE_REVISION_ENV = "TALKINGSLIDES_SETUP_TARGET_REVISION"
+CANDIDATE_LOCAL_ONLY = "This release candidate uses an existing checkout of its exact revision. Select it on the Repository page."
+RUNTIME_SOURCE_PATHS = (
+    ".dockerignore", "infra/.env.example", "infra/docker-compose.yml", "infra/dockerfiles",
+    "services", "scripts", "tools/setup_assistant", "packaging/setup_assistant",
+)
 
 REPOSITORY_MARKERS = (
     "infra/docker-compose.yml",
@@ -37,6 +51,11 @@ class RepositoryValidation:
     valid: bool
     missing_markers: tuple[str, ...]
     git_metadata: bool = False
+    revision_issue: str = ""
+
+    @property
+    def problem(self) -> str:
+        return self.revision_issue or f"Missing project markers: {', '.join(self.missing_markers)}"
 
 
 @dataclass(frozen=True)
@@ -68,8 +87,70 @@ def canonicalize_path(path: str | os.PathLike[str]) -> Path:
     return Path(value).expanduser().resolve(strict=False)
 
 
+def plain_path(path: Path) -> Path:
+    """Check lexical components before following any filesystem indirection."""
+    path = path.expanduser().absolute()
+    if ".." in path.parts:
+        raise ValueError("Choose a path without parent traversal.")
+    for component in (*reversed(path.parents), path):
+        try:
+            metadata = component.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & 0x400:
+            raise ValueError("Linked paths, junctions and reparse points are unavailable for this operation.")
+    return path
+
+
+def has_public_origin(root: Path) -> bool:
+    # Read only local Git configuration. Avoid includes, URL rewrites and credential helpers.
+    import configparser
+
+    config = configparser.ConfigParser(interpolation=None, strict=True)
+    try:
+        git_config = plain_path(root / ".git" / "config")
+        if git_config.stat().st_size > 65536:
+            return False
+        config.read_string(git_config.read_text(encoding="utf-8"))
+        origin = config.get('remote "origin"', "url", fallback="")
+        return bool(PUBLIC_REPOSITORY_PATTERN.fullmatch(origin))
+    except (configparser.Error, OSError, UnicodeError, ValueError):
+        return False
+
+
+def candidate_revision() -> str:
+    return os.environ.get(CANDIDATE_REVISION_ENV, "")
+
+
+def _candidate_issue(root: Path, expected: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", expected):
+        return "The Setup Assistant candidate revision is invalid. Verify the package checksum."
+    git = shutil.which("git")
+    if not git:
+        return "Git is required to verify this release candidate."
+    runner = CommandRunner()
+    options = {
+        "cwd": root,
+        "timeout_seconds": 10,
+        "exclude_env_prefixes": ("GIT_",),
+        "env": {"GIT_OPTIONAL_LOCKS": "0"},
+    }
+    identity = runner.run(CommandSpec.create((git, "rev-parse", "--show-prefix", "HEAD"), **options))
+    if not identity.ok or identity.stdout.rstrip("\r\n").splitlines() != ["", expected]:
+        return f"Select the repository root at candidate revision {expected}."
+    changes = runner.run(CommandSpec.create(
+        (git, "status", "--porcelain=v1", "--untracked-files=all", "--", *RUNTIME_SOURCE_PATHS), **options
+    ))
+    if not changes.ok:
+        return "Git could not verify the candidate's runtime source files."
+    if changes.stdout.strip():
+        return "This checkout has local runtime source changes. Select a checkout with the reviewed runtime files."
+    return ""
+
+
 def validate_repository(path: str | os.PathLike[str]) -> RepositoryValidation:
     try:
+        plain_path(Path(os.fspath(path).strip()))
         candidate = canonicalize_path(path)
     except (OSError, ValueError):
         candidate = Path(os.fspath(path) or ".").expanduser().absolute()
@@ -77,17 +158,24 @@ def validate_repository(path: str | os.PathLike[str]) -> RepositoryValidation:
     missing: list[str] = []
     for marker in REPOSITORY_MARKERS:
         target = candidate / marker
-        if marker in {"services/api", "services/frontend"}:
-            present = target.is_dir()
-        else:
-            present = target.is_file()
+        try:
+            plain_path(target)
+            present = target.is_dir() if marker in {"services/api", "services/frontend"} else target.is_file()
+        except (OSError, ValueError):
+            present = False
         if not present:
             missing.append(marker)
+    legacy_markers = {"scripts/windows-runtime.ps1", "tools/setup_assistant/__init__.py"}
+    if missing and set(missing) <= legacy_markers and has_public_origin(candidate):
+        missing.clear()
+    expected = candidate_revision()
+    revision_issue = _candidate_issue(candidate, expected) if expected and not missing else ""
     return RepositoryValidation(
         candidate,
-        not missing,
+        not missing and not revision_issue,
         tuple(missing),
         (candidate / ".git").exists(),
+        revision_issue,
     )
 
 
@@ -142,9 +230,18 @@ def save_repository_settings(settings: RepositorySettings, path: Path | None = N
         "recent_repositories": [os.fspath(item) for item in settings.recent_repositories],
         "system_only": settings.system_only,
     }
-    temporary = target.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(target)
+    with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, encoding="utf-8", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(payload, stream, indent=2, ensure_ascii=False)
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
     return target
 
 
@@ -155,7 +252,7 @@ def load_repository_preference(path: Path | None = None) -> Path | None:
 def save_repository_preference(repository: Path, path: Path | None = None) -> Path:
     validation = validate_repository(repository)
     if not validation.valid:
-        raise ValueError(f"Not a TalkingSlides repository: missing {', '.join(validation.missing_markers)}")
+        raise ValueError(validation.problem)
     current = load_repository_settings(path)
     recent = [validation.path, *current.recent_repositories]
     unique: list[Path] = []
@@ -216,7 +313,7 @@ def discover_repository(explicit: str | os.PathLike[str] | None = None) -> Repos
     seen: set[str] = set()
     for candidate in _repository_candidates():
         try:
-            resolved = canonicalize_path(candidate)
+            resolved = plain_path(candidate)
         except (OSError, ValueError):
             continue
         key = os.path.normcase(os.fspath(resolved))
@@ -224,7 +321,7 @@ def discover_repository(explicit: str | os.PathLike[str] | None = None) -> Repos
             continue
         seen.add(key)
         validation = validate_repository(resolved)
-        if validation.valid:
+        if validation.valid and has_public_origin(validation.path):
             return validation
     return None
 

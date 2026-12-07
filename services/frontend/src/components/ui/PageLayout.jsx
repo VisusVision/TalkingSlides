@@ -42,7 +42,7 @@ export function PageContainer({
   return (
     <Component
       className={joinClasses(
-        'mx-auto flex w-full min-w-0 flex-col py-6 sm:py-8',
+        'mx-auto flex w-full min-w-0 flex-col pb-6 pt-2 sm:pb-8 sm:pt-4',
         WIDTH_STYLES[width] || WIDTH_STYLES.wide,
         GAP_STYLES[gap] || GAP_STYLES.md,
         motionClass(motion),
@@ -71,7 +71,7 @@ export function PageHeader({
   return (
     <Component
       className={joinClasses(
-        'flex min-w-0 flex-col gap-4 md:flex-row md:items-end md:justify-between',
+        'flex min-w-0 flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 md:flex-row md:items-end md:justify-between',
         motionClass(motion),
         className,
       )}
@@ -100,6 +100,19 @@ export function PageHeader({
   );
 }
 
+export function PageSearch({ value, onChange, label, placeholder }) {
+  return (
+    <input
+      type="search"
+      aria-label={label}
+      placeholder={placeholder}
+      value={value || ''}
+      onChange={(event) => onChange(event.target.value)}
+      className="focus-ring min-h-11 w-full min-w-0 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-container-low)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--outline)] md:w-72 lg:w-80"
+    />
+  );
+}
+
 export function PageToolbar({
   as: Component = 'section',
   surface = true,
@@ -113,7 +126,7 @@ export function PageToolbar({
     <Component
       className={joinClasses(
         'min-w-0',
-        surface && 'rounded-card border border-[var(--border-subtle)] bg-[var(--surface-container-low)] p-3 sm:p-4',
+        surface && 'rounded-card border border-[var(--border-subtle)] bg-[var(--surface-container)] p-2.5 sm:p-3',
         sticky && 'sticky top-20 z-30 backdrop-blur-xl',
         motionClass(motion),
         className,

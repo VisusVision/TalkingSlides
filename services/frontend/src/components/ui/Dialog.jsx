@@ -21,6 +21,7 @@ const FOCUSABLE_SELECTOR = [
   'input:not([disabled]):not([type="hidden"])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  'summary',
   'iframe',
   'object',
   'embed',
@@ -55,7 +56,10 @@ function getFocusableElements(container) {
   if (!container) return [];
   return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter((element) => {
     if (element.hasAttribute('disabled')) return false;
-    if (element.getAttribute('aria-hidden') === 'true') return false;
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+    if (element.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+    const style = getComputedStyle(element);
+    if (style.visibility === 'hidden' || style.display === 'none') return false;
     return true;
   });
 }
@@ -68,6 +72,7 @@ function Dialog({
   open,
   onClose,
   size = 'md',
+  placement = 'center',
   closeOnBackdrop = true,
   closeOnEscape = true,
   closeDisabled = false,
@@ -79,6 +84,8 @@ function Dialog({
   children,
   ...props
 }) {
+  const isDrawer = placement === 'drawer';
+  const isSheet = placement === 'sheet';
   const generatedTitleId = useId();
   const resolvedTitleId = titleId || generatedTitleId;
   const panelRef = useRef(null);
@@ -141,7 +148,7 @@ function Dialog({
       if (event.shiftKey && (active === first || !panelRef.current?.contains(active))) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && active === last) {
+      } else if (!event.shiftKey && (active === last || !panelRef.current?.contains(active))) {
         event.preventDefault();
         first.focus();
       }
@@ -175,7 +182,10 @@ function Dialog({
   return createPortal(
     <div
       className={joinClasses(
-        'motion-fade fixed inset-0 z-[80] flex items-center justify-center bg-[color:var(--modal-backdrop)] p-3 sm:p-4',
+        'motion-fade fixed inset-0 z-[80] flex bg-[color:var(--modal-backdrop)]',
+        isDrawer ? 'items-end justify-end sm:items-stretch' : isSheet
+          ? 'items-end justify-center sm:items-center sm:p-4'
+          : 'items-center justify-center p-3 sm:p-4',
         overlayClassName,
       )}
       onMouseDown={handleBackdropMouseDown}
@@ -190,7 +200,11 @@ function Dialog({
         aria-label={ariaLabel}
         tabIndex={-1}
         className={joinClasses(
-          'motion-scale-in flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-dialog border border-[var(--border-subtle)] bg-[var(--surface-container)] text-start text-[var(--text-primary)] shadow-dialog outline-none sm:max-h-[calc(100dvh-2rem)]',
+          'flex w-full flex-col overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-container)] text-start text-[var(--text-primary)] shadow-dialog outline-none',
+          isDrawer
+            ? 'max-h-[92dvh] rounded-t-dialog sm:max-h-none sm:rounded-none'
+            : 'motion-scale-in max-h-[calc(100dvh-1.5rem)] rounded-dialog sm:max-h-[calc(100dvh-2rem)]',
+          isSheet && 'max-h-[92dvh] rounded-b-none sm:rounded-b-dialog',
           SIZE_STYLES[size] || SIZE_STYLES.md,
           className,
         )}

@@ -28,9 +28,9 @@ function Write-Actions {
     Write-Host "Reports:"
     Write-Host "  talkingslides-setup report --format json"
     Write-Host "Runtime:"
-    Write-Host "  talkingslides-setup runtime status --profile core"
-    Write-Host "  talkingslides-setup runtime start --profile tts --no-frontend --confirm"
-    Write-Host "  talkingslides-setup runtime stop --profile avatar --confirm"
+    Write-Host "  talkingslides-setup runtime status --profile core --repository ."
+    Write-Host "  talkingslides-setup runtime start --profile tts --repository . --no-frontend --confirm"
+    Write-Host "  talkingslides-setup runtime stop --profile avatar --repository . --confirm"
 }
 
 function Resolve-Python {
@@ -38,7 +38,7 @@ function Resolve-Python {
     if (Test-Path -LiteralPath $venvPython) {
         return $venvPython
     }
-    $python = Get-Command python -ErrorAction SilentlyContinue
+    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($python) {
         return $python.Source
     }
@@ -58,7 +58,7 @@ if ($ListActions) {
 
 $packagedGui = Join-Path $RepoRoot "TalkingSlides-Setup.exe"
 if (Test-Path -LiteralPath $packagedGui) {
-    & $packagedGui
+    & $packagedGui --repository "$RepoRoot"
     exit $LASTEXITCODE
 }
 

@@ -6,7 +6,7 @@ from enum import Enum
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .repository import validate_repository
+from .repository import CANDIDATE_LOCAL_ONLY, candidate_revision, validate_repository
 from .services import ServiceSnapshot
 from .status import ServiceStatus
 
@@ -105,11 +105,16 @@ def _valid_value(value: str, format_kind: str) -> tuple[bool, str]:
     if not value:
         return False, "Value is empty."
     lowered = value.lower()
-    if any(marker in lowered for marker in ("replace-me", "change-me", "your-", "<required>")):
+    if lowered.startswith("replace-with-") or any(
+        marker in lowered for marker in ("replace-me", "change-me", "your-", "<required>")
+    ):
         return False, "Value is still a placeholder."
     if format_kind == "url":
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"http", "https", "redis", "rediss", "postgres", "postgresql"}:
+        try:
+            parsed = urlsplit(value)
+        except ValueError:
+            return False, "URL format is invalid."
+        if not parsed.hostname or parsed.scheme not in {"http", "https", "redis", "rediss", "postgres", "postgresql"}:
             return False, "URL scheme is missing or unsupported."
     if format_kind == "boolean" and lowered not in {"1", "0", "true", "false", "yes", "no", "on", "off"}:
         return False, "Expected a boolean value."
@@ -182,6 +187,7 @@ def action_required_items(
                 "Repository not selected",
                 "Repository-dependent checks and controls are unavailable.",
                 "TalkingSlides services",
+                CANDIDATE_LOCAL_ONLY if candidate_revision() else
                 "Choose an existing TalkingSlides checkout or clone the public repository.",
                 documentation_reference="docs/SETUP_ASSISTANT.md#first-run-repository-onboarding",
             )

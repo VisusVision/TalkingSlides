@@ -85,16 +85,19 @@ describe('cross-app ProductGuidance adoption', () => {
     host.remove();
   });
 
-  it('shows Browse no-results guidance from real category filter state without recommendation wording', async () => {
+  it('shows a single Browse empty state with a category reset action', async () => {
     apiMocks.fetchCategories.mockResolvedValue([{ id: 1, name: 'Frontend QA', slug: 'frontend-qa' }]);
     apiMocks.fetchCatalog.mockResolvedValue([]);
 
     await renderPage(<Browse searchQuery="" user={null} onLoginRequest={vi.fn()} />, '/browse?category=frontend-qa');
-    await waitForText('No lessons match this view.');
+    await waitForText('No lessons found');
 
-    expect(host.querySelector('[data-testid="product-guidance"]')).toHaveAttribute('data-status', 'needs-attention');
+    expect(host.querySelectorAll('[data-empty-state]')).toHaveLength(1);
     expect(host.textContent).toContain('Frontend QA');
     expect(host.textContent).toContain('Clear category');
+    const clear = [...host.querySelectorAll('button')].find((button) => button.textContent === 'Clear category');
+    await act(async () => clear.click());
+    expect(apiMocks.fetchCatalog).toHaveBeenLastCalledWith(null);
     expect(host.textContent).not.toMatch(/AI recommended|recommended for you|score/i);
   });
 
@@ -118,7 +121,7 @@ describe('cross-app ProductGuidance adoption', () => {
     await renderPage(<Library searchQuery="" />, '/library');
     await waitForText('Continue where you left off.');
 
-    expect(host.querySelector('[data-testid="product-guidance"]')).toHaveAttribute('data-status', 'ready');
+    expect([...host.querySelectorAll('button')].some((button) => button.textContent === 'Continue lesson')).toBe(true);
     expect(host.textContent).toContain('Library Smoke History Lesson');
     expect(host.textContent).toContain('64% watched');
     expect(host.textContent).not.toMatch(/quality score|AI recommends|estimated completion/i);

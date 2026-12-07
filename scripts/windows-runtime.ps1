@@ -77,7 +77,7 @@ function Get-ProfileServices {
         [bool]$ExcludeFrontend = $false
     )
 
-    $core = @("postgres", "redis", "minio", "api")
+    $core = @("postgres", "redis", "api")
     if (-not $ExcludeFrontend) {
         $core += "frontend"
     }
@@ -183,9 +183,6 @@ function Write-ServiceUrls {
         Write-Host "LibreTranslate:    http://localhost:5000"
     }
     Write-Host "Ollama host-side:  http://localhost:11434"
-    if ($Services -contains "minio") {
-        Write-Host "MinIO console:     http://localhost:9001"
-    }
 }
 
 Set-Location $RepoRoot

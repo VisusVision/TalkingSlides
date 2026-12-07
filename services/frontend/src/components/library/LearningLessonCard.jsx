@@ -2,13 +2,14 @@ import { CirclePlay } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import SurfaceCard from '../ui/SurfaceCard';
 import { normalizeLesson } from '../../lib/content';
+import { useI18n } from '../../i18n/I18nProvider';
 
 function lessonBackground(lesson) {
   if (!lesson?.imageUrl) {
     return { backgroundImage: 'var(--hero-fallback)' };
   }
   return {
-    backgroundImage: `var(--card-image-overlay), url(${lesson.imageUrl})`,
+    backgroundImage: `url(${lesson.imageUrl})`,
     backgroundSize: 'cover',
     backgroundPosition: 'center',
   };
@@ -36,25 +37,15 @@ export function normalizeLearningRows(payload = [], kind = 'history') {
     .filter(Boolean);
 }
 
-export function formatLearningDate(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
-
 export default function LearningLessonCard({ item, metaLabel = '' }) {
+  const { formatDate, formatNumber, t } = useI18n();
   const lesson = item?.lesson || {};
   const progressPct = Math.max(0, Math.min(100, Number(item?.progressPct || lesson.progress || 0)));
-  const roundedProgress = Math.round(progressPct);
+  const progressLabel = formatNumber(progressPct / 100, { style: 'percent' });
   const continueLabel = item?.kind === 'history' && progressPct > 0
-    ? `Continue from ${roundedProgress}%`
+    ? t('watch.continueFrom', { progress: progressLabel })
     : '';
-  const dateLabel = formatLearningDate(item?.timestamp);
+  const dateLabel = formatDate(item?.timestamp);
   const watchUrl = continueLabel
     ? `/watch?lesson=${lesson.id}&resume=1`
     : `/watch?lesson=${lesson.id}`;
@@ -63,10 +54,10 @@ export default function LearningLessonCard({ item, metaLabel = '' }) {
     <SurfaceCard
       as={Link}
       to={watchUrl}
-      variant="elevated"
+      variant="default"
       padding="sm"
       interactive
-      className="group grid gap-4 text-left md:grid-cols-[12rem_minmax(0,1fr)]"
+      className="group grid min-w-0 gap-3 text-start sm:grid-cols-[minmax(8rem,12rem)_minmax(0,1fr)] sm:items-center"
     >
       <div className="relative aspect-video overflow-hidden rounded-lg bg-[var(--surface-container-high)]" style={lessonBackground(lesson)}>
         <div className="absolute inset-0 bg-black/10 transition group-hover:bg-black/0" />
@@ -79,18 +70,18 @@ export default function LearningLessonCard({ item, metaLabel = '' }) {
 
       <div className="min-w-0 space-y-2">
         <div>
-          <p className="line-clamp-2 text-sm font-semibold text-[var(--text-primary)]">{lesson.title}</p>
+          <p className="line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]"><bdi>{lesson.title}</bdi></p>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            {[lesson.teacherName, lesson.categoryName].filter(Boolean).join(' - ')}
+            <bdi>{lesson.teacherName}</bdi>{lesson.categoryName && <> · <bdi>{lesson.categoryName}</bdi></>}
           </p>
         </div>
 
         <div className="space-y-1">
           <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-container-highest)]">
-            <div className="h-full rounded-full bg-[image:var(--accent-gradient)]" style={{ width: `${Math.max(4, progressPct)}%` }} />
+            <div className="h-full rounded-full bg-[image:var(--accent-gradient)]" style={{ width: `${progressPct}%` }} />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-[0.68rem] font-medium uppercase tracking-[0.12em] text-[var(--text-secondary)]">
-            <span>{metaLabel || `${roundedProgress}% watched`}</span>
+            <span>{metaLabel || t('ux2.watchedProgress', { value: progressLabel })}</span>
             {dateLabel ? <span>{dateLabel}</span> : null}
           </div>
         </div>

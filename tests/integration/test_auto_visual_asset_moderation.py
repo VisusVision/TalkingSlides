@@ -25,7 +25,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
-from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
+from rest_framework.test import force_authenticate
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from ai_agents.models import AgentFinding, AgentRun, PublicationBlockEvent  # noqa: E402
 from ai_agents.policies import project_can_publish  # noqa: E402

@@ -116,7 +116,8 @@ def test_assistant_owned_ollama_can_be_stopped(monkeypatch) -> None:
 def test_configuration_reports_presence_without_values(talking_slides_repo: Path) -> None:
     secret = "super-secret-value"
     (talking_slides_repo / "infra" / ".env").write_text(
-        f"SECRET_KEY={secret}\nOPENAI_API_KEY={secret}\nREDIS_URL=redis://redis:6379/0\n",
+        f"SECRET_KEY={secret}\nOPENAI_API_KEY={secret}\nREDIS_URL=redis://redis:6379/0\n"
+        "POSTGRES_PASSWORD=replace-with-postgres-password\n",
         encoding="utf-8",
     )
     statuses = inspect_configuration(talking_slides_repo)
@@ -126,6 +127,8 @@ def test_configuration_reports_presence_without_values(talking_slides_repo: Path
     assert secret_status.present and secret_status.valid and secret_status.secret
     assert optional_status.present and not optional_status.required
     assert not missing_status.present and missing_status.required
+    postgres = next(item for item in statuses if item.variable == "POSTGRES_PASSWORD")
+    assert postgres.present and not postgres.valid and postgres.reason == "Value is still a placeholder."
     assert secret not in repr(statuses)
     assert secret not in repr([item.to_dict() for item in statuses])
 

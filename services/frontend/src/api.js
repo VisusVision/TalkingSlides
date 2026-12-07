@@ -129,6 +129,10 @@ function authCacheIdentity(headers = {}) {
   return 'anonymous';
 }
 
+function draftHeaders(revision, headers = {}) {
+  return authHeaders(revision == null ? headers : { ...headers, 'X-Draft-Revision': String(revision) });
+}
+
 function apiErrorMessage(data, fallback) {
   const detail = data?.error || data?.detail || data?.message || data?.details;
   if (typeof detail === "string" && detail.trim()) return detail;
@@ -470,7 +474,7 @@ export async function rerenderProject(projectId, options = {}) {
   }
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/rerender/`, {
     method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
+    headers: draftHeaders(options.draftRevision, { "Content-Type": "application/json" }),
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -499,7 +503,7 @@ export async function updateProjectTtsSettings(projectId, ttsSettings, options =
   const draftOnly = options.draftOnly !== false;
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/`, {
     method: "PATCH",
-    headers: authHeaders({ "Content-Type": "application/json" }),
+    headers: draftHeaders(options.draftRevision, { "Content-Type": "application/json" }),
     body: JSON.stringify({ tts_settings: ttsSettings, draft_only: draftOnly }),
   });
   const data = await res.json().catch(() => ({}));
@@ -507,7 +511,7 @@ export async function updateProjectTtsSettings(projectId, ttsSettings, options =
     const details = data.details || data.detail;
     const detailText = typeof details === "string" ? details : details ? JSON.stringify(details) : "";
     const message = data.error || detailText || "Failed to update project TTS settings";
-    throw new Error(message);
+    throw apiError({ ...data, error: message }, "Failed to update project TTS settings");
   }
   return data;
 }
@@ -529,10 +533,10 @@ export async function updateProjectCategory(projectId, categoryId = null, catego
   return res.json();
 }
 
-export async function updateProjectAvatarEnabled(projectId, avatarEnabled) {
+export async function updateProjectAvatarEnabled(projectId, avatarEnabled, draftRevision) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/`, {
     method: "PATCH",
-    headers: authHeaders({ "Content-Type": "application/json" }),
+    headers: draftHeaders(draftRevision, { "Content-Type": "application/json" }),
     body: JSON.stringify({ avatar_enabled: avatarEnabled }),
   });
   if (!res.ok) {
@@ -555,10 +559,10 @@ export async function updateProjectAvatarVisible(projectId, avatarVisible) {
   return res.json();
 }
 
-export async function updateProjectAvatarRuntimeSettings(projectId, avatarRuntimeSettings) {
+export async function updateProjectAvatarRuntimeSettings(projectId, avatarRuntimeSettings, draftRevision) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/`, {
     method: "PATCH",
-    headers: authHeaders({ "Content-Type": "application/json" }),
+    headers: draftHeaders(draftRevision, { "Content-Type": "application/json" }),
     body: JSON.stringify({ avatar_runtime_settings: avatarRuntimeSettings || {} }),
   });
   if (!res.ok) {
@@ -786,10 +790,10 @@ export async function adminBlockLesson(projectId, reason = "") {
   return data;
 }
 
-export async function adminApproveLesson(projectId, reason = "") {
+export async function adminApproveLesson(projectId, reason = "", draftRevision) {
   const res = await fetch(`${API_BASE_URL}/moderation/projects/${projectId}/approve/`, {
     method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
+    headers: draftHeaders(draftRevision, { "Content-Type": "application/json" }),
     body: JSON.stringify({ reason }),
   });
   const data = await res.json().catch(() => ({}));
@@ -819,10 +823,11 @@ export async function runAdminProjectModerationAction(
   phase = "manual_admin_rescan",
   options = {},
 ) {
+  const { draftRevision, ...actionOptions } = options;
   const res = await fetch(`${API_BASE_URL}/admin/moderation/projects/${projectId}/action/`, {
     method: "POST",
-    headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ action, reason, phase, ...options }),
+    headers: draftHeaders(draftRevision, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ action, reason, phase, ...actionOptions }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -1216,7 +1221,7 @@ export async function fetchCategories() {
   return res.json();
 }
 
-export async function fetchCatalogFeed(filters = {}) {
+export async function fetchCatalogFeed(filters = {}, { signal } = {}) {
   const params = new URLSearchParams();
 
   if (filters.query) params.set("q", String(filters.query));
@@ -1237,7 +1242,7 @@ export async function fetchCatalogFeed(filters = {}) {
     : `${API_BASE_URL}/catalog/feed/`;
 
   const headers = authHeaders();
-  const res = await fetch(url, Object.keys(headers).length ? { headers } : undefined);
+  const res = await fetch(url, { headers, signal });
   if (!res.ok) throw new Error("Failed to fetch feed");
   return res.json();
 }
@@ -1544,33 +1549,33 @@ export async function updateProjectTranscript(projectId, pages, options = {}) {
   }
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/transcript/`, {
     method: 'PATCH',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(options.draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
-    throw new Error(apiErrorMessage(payload, 'Failed to save transcript edits'));
+    throw apiError(payload, 'Failed to save transcript edits');
   }
   return res.json();
 }
 
-export async function discardProjectDraft(projectId) {
+export async function discardProjectDraft(projectId, draftRevision) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/draft/discard/`, {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({}),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.detail || 'Failed to discard draft');
+    throw apiError(data, 'Failed to discard draft');
   }
   return data;
 }
 
-export async function promoteProjectDraft(projectId) {
+export async function promoteProjectDraft(projectId, draftRevision) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/draft/promote/`, {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({}),
   });
   const data = await res.json().catch(() => ({}));
@@ -1580,28 +1585,28 @@ export async function promoteProjectDraft(projectId) {
   return data;
 }
 
-export async function updateTranscriptPageScene(projectId, pageId, payload = {}) {
+export async function updateTranscriptPageScene(projectId, pageId, payload = {}, draftRevision) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/transcript-pages/${pageId}/scene/`, {
     method: 'PATCH',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ ...(payload || {}), draft_only: payload?.draft_only ?? true }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(apiErrorMessage(data, 'Failed to update scene background settings'));
+    throw apiError(data, 'Failed to update scene background settings');
   }
   return data;
 }
 
-export async function previewTranscriptPageHighlight(projectId, pageId, payload = {}) {
+export async function previewTranscriptPageHighlight(projectId, pageId, payload = {}, draftRevision) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/transcript-pages/${pageId}/highlight-preview/`, {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ ...(payload || {}), draft_only: payload?.draft_only ?? true }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(apiErrorMessage(data, 'Failed to preview highlight'));
+    throw apiError(data, 'Failed to preview highlight');
   }
   return data;
 }
@@ -1614,12 +1619,12 @@ export async function uploadTranscriptPageBackground(projectId, pageId, file, op
   if (options.textScale !== undefined) formData.append('text_scale', String(options.textScale));
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/transcript-pages/${pageId}/background/`, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: draftHeaders(options.draftRevision),
     body: formData,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(apiErrorMessage(data, 'Failed to upload slide background'));
+    throw apiError(data, 'Failed to upload slide background');
   }
   return data;
 }
@@ -1627,25 +1632,25 @@ export async function uploadTranscriptPageBackground(projectId, pageId, file, op
 export async function removeTranscriptPageBackground(projectId, pageId, options = {}) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/transcript-pages/${pageId}/background/`, {
     method: 'DELETE',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(options.draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ draft_only: options.draftOnly ?? true }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(apiErrorMessage(data, 'Failed to remove slide background'));
+    throw apiError(data, 'Failed to remove slide background');
   }
   return data;
 }
 
-export async function applyProjectBackgroundToAll(projectId, payload = {}) {
+export async function applyProjectBackgroundToAll(projectId, payload = {}, draftRevision) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/background/apply-all/`, {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ ...(payload || {}), draft_only: payload?.draft_only ?? true }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(apiErrorMessage(data, 'Failed to apply background to all slides'));
+    throw apiError(data, 'Failed to apply background to all slides');
   }
   return data;
 }
@@ -1656,12 +1661,12 @@ export async function uploadProjectCover(projectId, file, options = {}) {
   formData.append('draft_only', String(options.draftOnly ?? true));
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/cover/`, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: draftHeaders(options.draftRevision),
     body: formData,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(apiErrorMessage(data, 'Failed to update lesson cover'));
+    throw apiError(data, 'Failed to update lesson cover');
   }
   return data;
 }
@@ -1669,28 +1674,74 @@ export async function uploadProjectCover(projectId, file, options = {}) {
 export async function removeProjectCover(projectId, options = {}) {
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/cover/`, {
     method: 'DELETE',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(options.draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ draft_only: options.draftOnly ?? true }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(apiErrorMessage(data, 'Failed to remove lesson cover'));
+    throw apiError(data, 'Failed to remove lesson cover');
   }
   return data;
 }
 
-export async function transcriptPageAction(projectId, payload = {}) {
+export async function requestVisualOutageReview(projectId, revision) {
+  const response = await fetch(`${API_BASE_URL}/projects/${projectId}/visual-outage-review/`, {
+    method: 'POST',
+    headers: draftHeaders(revision),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw apiError(data, 'Could not request visual review');
+  return data;
+}
+
+export function designerSelectionPath(projectId, pageId) {
+  return `/projects/${projectId}/transcript-pages/${pageId}/designer/`;
+}
+
+export async function getDesignerSelection(projectId, pageId, signal) {
+  const response = await fetch(`${API_BASE_URL}${designerSelectionPath(projectId, pageId)}`, {
+    headers: authHeaders(), signal, cache: 'no-store',
+  });
+  if (response.status === 404) return null;
+  const data = await response.json();
+  if (!response.ok) throw apiError(data, 'Could not load the Designer comparison');
+  return data;
+}
+
+export async function saveDesignerSelection(projectId, pageId, candidateId, revision) {
+  const response = await fetch(`${API_BASE_URL}${designerSelectionPath(projectId, pageId)}`, {
+    method: 'PUT',
+    headers: draftHeaders(revision, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ candidate_id: candidateId }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw apiError(data, 'Could not save the Designer selection');
+  return data;
+}
+
+export async function loadStaffVisualReview(projectId, reviewId, suffix = '', options = {}) {
+  const path = `/admin/projects/${projectId}/visual-outage-reviews/${reviewId}/${suffix}`;
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: authHeaders(options.headers),
+    cache: 'no-store',
+  });
+  if (!response.ok) throw apiError(await response.json().catch(() => ({})), 'Could not open the visual review');
+  return response;
+}
+
+export async function transcriptPageAction(projectId, payload = {}, draftRevision) {
   const draftOnly = payload.draft_only ?? true;
   const res = await fetch(`${API_BASE_URL}/projects/${projectId}/transcript/actions/`, {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: draftHeaders(draftRevision, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ ...(payload || {}), draft_only: draftOnly }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const details = data.details || data.detail;
     const detailText = typeof details === 'string' ? details : details ? JSON.stringify(details) : '';
-    throw new Error(data.error || detailText || 'Failed to update transcript page structure');
+    throw apiError({ ...data, error: data.error || detailText }, 'Failed to update transcript page structure');
   }
   return data;
 }

@@ -313,6 +313,7 @@ class ModerationOrchestrator:
         AdminReviewRequest.objects.get_or_create(
             project=project,
             status="open",
+            draft_revision=project.draft_revision,
             defaults={
                 "run": run,
                 "requested_by": None,

@@ -402,8 +402,6 @@ $ports = @(
     @{ port = 8001; name = "TTS"; tier = "tts" },
     @{ port = 5432; name = "Postgres"; tier = "core" },
     @{ port = 6379; name = "Redis"; tier = "core" },
-    @{ port = 9000; name = "MinIO API"; tier = "core" },
-    @{ port = 9001; name = "MinIO console"; tier = "core" },
     @{ port = 11434; name = "Ollama"; tier = "intelligence" },
     @{ port = 5000; name = "LibreTranslate"; tier = "translation" }
 )
@@ -431,7 +429,7 @@ if (Test-Path $EnvFile) {
     Add-Result "Env file" "infra\.env" "WARN" "Local env file is missing." "Create it with: Copy-Item infra\.env.example infra\.env"
 }
 
-$coreServices = @("postgres", "redis", "minio", "api")
+$coreServices = @("postgres", "redis", "api")
 if (-not $NoFrontend) {
     $coreServices += "frontend"
 }

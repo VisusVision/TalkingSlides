@@ -135,7 +135,7 @@ test('unauthenticated Library access redirects to sign in', async ({ page }) => 
     url.pathname === '/'
     && url.searchParams.get('redirect') === '/library'
   ));
-  await expect(page.getByRole('main').getByText('No lessons matched your search')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading', { name: 'No published lessons yet' })).toBeVisible();
 
   const modal = signInModal(page);
 

@@ -19,7 +19,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
-from rest_framework.test import APIClient  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractClient as APIClient  # noqa: E402
 
 from ai_agents.models import AgentFinding, PublicationBlockEvent  # noqa: E402
 from core.drafts import promote_project_draft  # noqa: E402

@@ -141,6 +141,9 @@ from core.analytics_intelligence import (
     build_analytics_intelligence_input,
     analytics_ollama_run_identity,
 )
+from ai_agents.visual_outage_review import VisualReviewRefused, check_publication_render, render_review
+from core.catalog_search import filter_catalog_title
+from core.draft_concurrency import draft_mutation
 from core.drafts import (
     draft_requires_render,
     ensure_project_draft_data,
@@ -1821,6 +1824,11 @@ def _raw_scene_from_document(editor_document: Any) -> dict:
 
 def _merge_editor_document_preserving_scene(next_document: dict, current_document: Any) -> dict:
     document = deepcopy(next_document or {})
+    from core.designer_selection import SELECTION
+
+    document.pop(SELECTION, None)
+    if isinstance(current_document, dict) and SELECTION in current_document:
+        document[SELECTION] = deepcopy(current_document[SELECTION])
     current_scene = deepcopy(_raw_scene_from_document(current_document))
     incoming_scene = deepcopy(_raw_scene_from_document(document))
     if current_scene or incoming_scene:
@@ -2157,6 +2165,8 @@ def _draft_scene_differs(active_page: TranscriptPage | None, draft_page: dict) -
 
 
 def _draft_page_response(project: Project, draft_page: dict, request) -> dict:
+    from ai_agents.static_pptx_review import shadow_enabled_for
+
     page = TranscriptPage(project=project)
     for field in (
         "id",
@@ -2188,6 +2198,8 @@ def _draft_page_response(project: Project, draft_page: dict, request) -> dict:
                 scene[url_key] = _draft_url(scene[url_key])
     data["draft_scene_dirty"] = _draft_scene_differs(active_page, draft_page)
     data["draft_background_dirty"] = bool(data["draft_scene_dirty"])
+    if shadow_enabled_for(project) and project.user_id == request.user.pk:
+        data["designer_available"] = draft_page.get("source_slide_index") == 2 and draft_page.get("split_index") == 0
     return data
 
 
@@ -3859,6 +3871,7 @@ class ProjectCoverImageView(APIView):
         response["Cache-Control"] = "public, max-age=300"
         return response
 
+    @draft_mutation()
     def post(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
@@ -3924,12 +3937,13 @@ class ProjectCoverImageView(APIView):
         )
         return Response(data, status=status.HTTP_200_OK)
 
+    @draft_mutation()
     def delete(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
         except Project.DoesNotExist:
             return Response({"error": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
-        if not _can_review_project(request.user, project):
+        if not _can_manage_project(request.user, project):
             return Response({"error": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
 
         draft_data = ensure_project_draft_data(project)
@@ -5397,13 +5411,25 @@ def _dispatch_render_job(
     task_kwargs: dict,
     queue: str,
 ) -> None:
-    async_result = _dispatch_celery_task(
-        _PROCESS_PROJECT_RENDER_TASK,
-        args=task_args,
-        kwargs={**task_kwargs, "job_id": job_id},
-        queue=queue,
-    )
-    Job.objects.filter(pk=job_id).update(celery_task_id=async_result.id)
+    def dispatch():
+        try:
+            async_result = _dispatch_celery_task(
+                _PROCESS_PROJECT_RENDER_TASK,
+                args=task_args,
+                kwargs={**task_kwargs, "job_id": job_id},
+                queue=queue,
+            )
+            Job.objects.filter(pk=job_id).update(celery_task_id=async_result.id)
+        except Exception:
+            if not Job.objects.filter(pk=job_id, draft_revision__isnull=False).exists():
+                raise
+            Job.objects.filter(pk=job_id, status="pending").update(
+                status="failed", error_message="render_dispatch_failed",
+            )
+            logger.exception("Draft render dispatch failed for job=%s", job_id)
+
+    transaction.on_commit(dispatch)
+
 
 
 def _project_has_completed_video_export(project: Project) -> bool:
@@ -6755,6 +6781,7 @@ class ProjectDetailView(APIView):
         project.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @draft_mutation(project_settings=True)
     def patch(self, request, project_id):
         try:
             project = Project.objects.select_related("category").get(pk=project_id)
@@ -6793,9 +6820,14 @@ class ProjectDetailView(APIView):
         category_name_to_apply: str | None = None
 
         if has_tts_settings:
+            save_private_tts = draft_only and not any((
+                has_category_id, has_category_name, has_avatar_enabled, has_avatar_visible,
+                has_avatar_placement, has_avatar_runtime_settings, has_is_published,
+            ))
+            draft_settings = get_draft_project_fields(project).get("tts_settings") if save_private_tts else None
             try:
                 updates["tts_settings"] = merge_project_tts_settings_patch(
-                    project.tts_settings,
+                    draft_settings or project.tts_settings,
                     request.data.get("tts_settings"),
                 )
             except ValidationError as exc:
@@ -6803,7 +6835,7 @@ class ProjectDetailView(APIView):
                     {"error": "Invalid tts_settings.", "details": exc.detail},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if draft_only and not (has_category_id or has_category_name or has_avatar_enabled or has_avatar_placement or has_avatar_runtime_settings or has_is_published):
+            if save_private_tts:
                 draft_data = ensure_project_draft_data(project)
                 draft_data.setdefault("project", {})["tts_settings"] = updates["tts_settings"]
                 mark_draft_dirty(draft_data, tts_dirty=True, render_required=True)
@@ -6839,6 +6871,11 @@ class ProjectDetailView(APIView):
             publish_requested = raw in {"1", "true", "yes", "on"}
             if publish_requested and not project_can_publish(project):
                 return Response(publication_block_payload(project), status=status.HTTP_400_BAD_REQUEST)
+            if publish_requested and not was_published and project.visual_outage_reviews.exists():
+                try:
+                    check_publication_render(project)
+                except VisualReviewRefused as exc:
+                    return Response({"code": exc.code, "error": "The current render cannot be published."}, status=409)
             updates["is_published"] = publish_requested
             update_fields.append("is_published")
 
@@ -6974,6 +7011,28 @@ def _queue_transcript_rerender(
     return _dispatch_reserved_transcript_rerender(reservation)
 
 
+def _draft_render_permission(project: Project) -> tuple[int | None, Response | None]:
+    try:
+        review_id = render_review(project)
+    except VisualReviewRefused as exc:
+        return None, Response({"code": exc.code, "error": "Current visual render authorization is required."}, status=409)
+    blocking = _draft_blocking_moderation_result(project)
+    if blocking and not (
+        review_id and _draft_moderation_scope(blocking) == "visual"
+        and blocking.get("final_decision") == "needs_admin_review"
+        and "provider_unavailable" in (blocking.get("categories") or [])
+    ):
+        return None, Response({
+            "code": "draft_moderation_blocked",
+            "error": blocking.get("message") or "Draft moderation must pass before rerender.",
+            "rerender_strategy": _draft_blocked_rerender_strategy(blocking),
+            "rerender_job": None,
+            "moderation": blocking,
+            "message": blocking.get("message") or "Draft moderation must pass before rerender.",
+        }, status=400)
+    return review_id, None
+
+
 def _reserve_transcript_rerender_job(
     *,
     project: Project,
@@ -6992,7 +7051,11 @@ def _reserve_transcript_rerender_job(
         return None
 
     saved_path = str(lesson_files[0])
-    job = Job.objects.create(project=project, job_type="video_export", status="pending")
+    job = Job.objects.create(
+        project=project, job_type="video_export", status="pending",
+        draft_revision=project.draft_revision if use_draft else None,
+        visual_review_id=render_review(project) if use_draft else None,
+    )
     avatar_options = _resolve_avatar_options_for_project(project, request)
     avatar_options = {**avatar_options, "base_job_id": job.id}
     rerender_keys = [] if full_rerender or use_draft else sorted({str(key) for key in changed_page_keys if str(key)})
@@ -7053,6 +7116,7 @@ def _queue_or_record_transcript_rerender(
                     "source": "transcript",
                     "active_job_id": active_job.id,
                     "use_draft": bool(use_draft),
+                    "draft_revision": project.draft_revision if use_draft else None,
                     "pause_sec": float(pause_sec),
                     "lang_hint": str(lang_hint or "auto"),
                 },
@@ -7664,51 +7728,8 @@ def _truthy_request_value(value: Any) -> bool:
 
 
 def _studio_draft_metadata(project: Project) -> dict:
-    draft_data = get_project_draft_data(project)
-    metadata = draft_data.get("metadata")
-    if isinstance(metadata, dict) and metadata.get("dirty"):
-        payload = dict(metadata)
-        if _manual_approval_covers_draft_metadata(project, payload):
-            payload.pop("moderation", None)
-            payload.pop("moderation_status", None)
-            payload.pop("moderation_failed_at", None)
-        return payload
-    return {}
-
-
-def _manual_approval_covers_draft_metadata(project: Project, metadata: dict) -> bool:
-    manual_status = str(getattr(project, "manual_moderation_status", "") or "").strip().lower()
-    moderation_status = str(getattr(project, "moderation_status", "") or "").strip().lower()
-    if manual_status != "approved" and moderation_status != "admin_approved":
-        return False
-    manual_at = _studio_metadata_datetime(getattr(project, "manual_moderation_at", None))
-    if manual_at is None:
-        return False
-    moderation = metadata.get("moderation") if isinstance(metadata.get("moderation"), dict) else {}
-    draft_times = [
-        _studio_metadata_datetime(metadata.get("moderation_failed_at")),
-        _studio_metadata_datetime(metadata.get("updated_at")),
-        _studio_metadata_datetime(metadata.get("created_at")),
-        _studio_metadata_datetime(moderation.get("changed_at")),
-        _studio_metadata_datetime(moderation.get("completed_at")),
-    ]
-    draft_times = [value for value in draft_times if value is not None]
-    return bool(draft_times) and all(value <= manual_at for value in draft_times)
-
-
-def _studio_metadata_datetime(value: Any):
-    if value in (None, ""):
-        return None
-    if isinstance(value, datetime):
-        candidate = value
-    else:
-        try:
-            candidate = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    if timezone.is_naive(candidate):
-        return timezone.make_aware(candidate, timezone.get_current_timezone())
-    return candidate
+    metadata = get_project_draft_data(project).get("metadata")
+    return dict(metadata) if isinstance(metadata, dict) and metadata.get("dirty") else {}
 
 
 def _studio_transcript_pages(project: Project, request) -> list[dict]:
@@ -7728,6 +7749,7 @@ def _studio_deleted_transcript_pages(project: Project, request) -> list[dict]:
 def _studio_transcript_response_payload(project: Project, request) -> dict:
     return {
         "project_id": project.id,
+        "draft_revision": project.draft_revision,
         "pages": _studio_transcript_pages(project, request),
         "has_draft": has_project_draft(project),
         "draft_metadata": _studio_draft_metadata(project),
@@ -8320,9 +8342,10 @@ class ProjectTranscriptView(APIView):
     """GET/PATCH /api/v1/projects/<project_id>/transcript/"""
     permission_classes = [permissions.IsAuthenticated]
 
+    @transaction.atomic
     def get(self, request, project_id):
         try:
-            project = Project.objects.get(pk=project_id)
+            project = Project.objects.select_for_update().get(pk=project_id)
         except Project.DoesNotExist:
             return Response({"error": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
         if not _can_review_project(request.user, project):
@@ -8330,6 +8353,7 @@ class ProjectTranscriptView(APIView):
 
         return Response(_studio_transcript_response_payload(project, request))
 
+    @draft_mutation(allow_empty_render=True)
     def patch(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
@@ -8367,7 +8391,8 @@ class ProjectTranscriptView(APIView):
                 )
                 if not avatar_layout_only:
                     draft_data = _clear_stale_draft_moderation_block(project, draft_data, scope="text")
-            save_project_draft_data(project, draft_data, dirty=True)
+            if changed_page_keys or not draft_rerender:
+                save_project_draft_data(project, draft_data, dirty=True)
             project.refresh_from_db()
             source_moderation_result = None
             if changed_page_keys and not avatar_layout_only:
@@ -8388,18 +8413,10 @@ class ProjectTranscriptView(APIView):
                 }
                 return Response(payload, status=status.HTTP_400_BAD_REQUEST)
             if draft_rerender:
-                blocking_result = _draft_blocking_moderation_result(project)
-                if blocking_result is not None:
-                    payload = {
-                        **_studio_transcript_response_payload(project, request),
-                        **_project_moderation_state_payload(project),
-                        "changed_page_keys": sorted(changed_page_keys),
-                        "rerender_job": None,
-                        "rerender_strategy": _draft_blocked_rerender_strategy(blocking_result),
-                        "moderation": blocking_result,
-                        "message": str(blocking_result.get("message") or "Draft moderation must pass before rerender."),
-                    }
-                    return Response(payload, status=status.HTTP_400_BAD_REQUEST)
+                _, refusal = _draft_render_permission(project)
+                if refusal is not None:
+                    refusal.data.update(_studio_transcript_response_payload(project, request))
+                    return refusal
             rerender_job = None
             followup_payload = {}
             if draft_rerender:
@@ -9871,6 +9888,7 @@ class ProjectDraftDiscardView(APIView):
 
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation()
     def post(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
@@ -9895,6 +9913,7 @@ class ProjectDraftPromoteView(APIView):
 
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation()
     def post(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
@@ -9912,6 +9931,7 @@ class ProjectTranscriptActionView(APIView):
 
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation()
     def post(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
@@ -9957,6 +9977,9 @@ class ProjectTranscriptActionView(APIView):
             followup_payload = {}
             rerender_strategy = "none"
             if draft_rerender:
+                _, refusal = _draft_render_permission(project)
+                if refusal is not None:
+                    return refusal
                 if draft_requires_render(project):
                     rerender_job, followup_payload = _queue_or_record_transcript_rerender(
                         project=project,
@@ -10127,6 +10150,7 @@ class TranscriptPageSceneView(APIView):
 
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation()
     def patch(self, request, project_id, page_id=None, page_ref=None):
         try:
             project = Project.objects.get(pk=project_id)
@@ -10335,6 +10359,7 @@ class TranscriptPageHighlightPreviewView(APIView):
 
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation()
     def post(self, request, project_id, page_id=None, page_ref=None):
         if not bool(getattr(settings, "HIGHLIGHT_PREVIEW_ENABLED", False)):
             _record_highlight_preview_metric(
@@ -10550,6 +10575,7 @@ class TranscriptPageBackgroundUploadView(APIView):
     parser_classes = [JSONParser, MultiPartParser, FormParser]
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation()
     def post(self, request, project_id, page_id=None, page_ref=None):
         try:
             project = Project.objects.get(pk=project_id)
@@ -10664,6 +10690,7 @@ class TranscriptPageBackgroundUploadView(APIView):
             status=status.HTTP_200_OK,
         )
 
+    @draft_mutation()
     def delete(self, request, project_id, page_id=None, page_ref=None):
         try:
             project = Project.objects.get(pk=project_id)
@@ -10739,6 +10766,7 @@ class ProjectBackgroundApplyAllView(APIView):
     parser_classes = [JSONParser, MultiPartParser, FormParser]
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation()
     def post(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
@@ -10902,6 +10930,7 @@ class ProjectRerenderView(APIView):
     """POST /api/v1/projects/<project_id>/rerender/"""
     permission_classes = [permissions.IsAuthenticated]
 
+    @draft_mutation(render_only=True)
     def post(self, request, project_id):
         try:
             project = Project.objects.get(pk=project_id)
@@ -10931,15 +10960,11 @@ class ProjectRerenderView(APIView):
                 return Response(_active_render_job_response(existing_job, avatar_options), status=status.HTTP_202_ACCEPTED)
 
             use_draft = has_dirty_draft(project)
+            review_id = None
             if use_draft:
-                blocking_result = _draft_blocking_moderation_result(project)
-                if blocking_result is not None:
-                    data = ProjectSerializer(project, context={"request": request}).data
-                    data["rerender_job"] = None
-                    data["rerender_strategy"] = _draft_blocked_rerender_strategy(blocking_result)
-                    data["moderation"] = blocking_result
-                    data["message"] = str(blocking_result.get("message") or "Draft moderation must pass before rerender.")
-                    return Response(data, status=status.HTTP_400_BAD_REQUEST)
+                review_id, refusal = _draft_render_permission(project)
+                if refusal is not None:
+                    return refusal
             if use_draft and not draft_requires_render(project):
                 moderation_result = _run_draft_visual_moderation_before_promotion(project)
                 if _draft_visual_moderation_blocks_promotion(moderation_result):
@@ -10995,7 +11020,11 @@ class ProjectRerenderView(APIView):
                 return Response({"error": "Original lesson file not found."}, status=status.HTTP_400_BAD_REQUEST)
             saved_path = str(lesson_files[0])
 
-            job = Job.objects.create(project=project, job_type="video_export", status="pending")
+            job = Job.objects.create(
+                project=project, job_type="video_export", status="pending",
+                draft_revision=project.draft_revision if use_draft else None,
+                visual_review_id=review_id,
+            )
             avatar_options = _resolve_avatar_options_for_project(project, request)
             avatar_options = {**avatar_options, "base_job_id": job.id}
             requested_render_mode = _request_render_mode(request, default="auto")
@@ -12399,6 +12428,38 @@ class AvatarPreviewStatusView(APIView):
         return Response(payload)
 
 
+class AvatarPreviewMediaView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, user_id):
+        if not avatar_enabled():
+            return _feature_disabled_response("Avatar")
+        if request.user.pk != user_id and not _is_staff_user(request.user):
+            raise Http404
+
+        profile = UserProfile.objects.filter(user_id=user_id).first()
+        if (
+            profile is None
+            or not profile.avatar_consent_confirmed
+            or profile.avatar_preview_stale
+            or profile.avatar_last_preview_status not in {"ready", "warning"}
+        ):
+            raise Http404
+
+        relative = _normalize_rel_storage_path(profile.avatar_last_preview_path or profile.avatar_preview_video)
+        scope = Path("avatars") / str(user_id)
+        root = Path(settings.STORAGE_ROOT).resolve()
+        full_path = _resolve_storage_file(root, relative)
+        if (
+            full_path is None
+            or not Path(relative).is_relative_to(scope)
+            or not full_path.is_relative_to(root / scope)
+            or full_path.suffix.lower() != ".mp4"
+        ):
+            raise Http404
+        return _media_file_response(request, full_path, "video/mp4")
+
+
 class AvatarPreviewDeleteView(APIView):
     """DELETE /api/v1/users/<user_id>/avatar/preview/ — remove current preview asset."""
 
@@ -12650,7 +12711,7 @@ class CatalogFeedView(APIView):
             if cached is not None:
                 return Response(cached)
 
-        query = (request.query_params.get("q") or "").strip().lower()
+        query = (request.query_params.get("q") or "").strip()
         category_slug = (request.query_params.get("category") or "").strip()
         teacher_id_raw = (request.query_params.get("teacher") or "").strip()
         interest_slugs = set(self._parse_csv(request.query_params.get("interests") or ""))
@@ -12700,7 +12761,7 @@ class CatalogFeedView(APIView):
             projects = projects.filter(user_id=int(teacher_id_raw))
 
         if query:
-            projects = projects.filter(title__icontains=query)
+            projects = filter_catalog_title(projects, query)
 
         project_list = list(projects)
         project_ids = [project.id for project in project_list]
@@ -12815,7 +12876,7 @@ class CatalogFeedView(APIView):
             "sections": sections,
             "featured_publishers": featured_publishers,
             "filters": {
-                "query": query,
+                "query": query.lower(),
                 "category": category_slug,
                 "teacher": int(teacher_id_raw) if teacher_id_raw.isdigit() else None,
                 "interests": sorted(interest_slugs),

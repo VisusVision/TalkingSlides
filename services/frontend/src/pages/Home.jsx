@@ -1,605 +1,366 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Clock3,
-  PlayCircle,
-} from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { fetchCatalog, fetchCatalogFeed } from '../api';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, BookOpenText, Clock3, FileText, Play, Plus } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { fetchCatalog, fetchCatalogFeed, fetchProjects } from '../api';
 import LessonActionButton from '../components/moderation/LessonActionButton';
 import Button from '../components/ui/Button';
+import EmptyState from '../components/ui/EmptyState';
+import { PageContainer } from '../components/ui/PageLayout';
 import SurfaceCard from '../components/ui/SurfaceCard';
+import { useI18n } from '../i18n/I18nProvider';
+import { normalizeUserRole } from '../lib/auth';
 import { fallbackSections, sectionsFromFeed } from '../lib/content';
-import { formatDuration, formatViews } from '../lib/content';
-import {
-  clearRouteSessionState,
-  onRouteReset,
-  readRouteSessionState,
-  writeRouteSessionState,
-} from '../utils/routeSession';
+import { catalogTextIncludes } from '../utils/catalogSearch';
+import { onRouteReset, readRouteSessionState, writeRouteSessionState } from '../utils/routeSession';
+import { ALL_TOPICS, catalogLessons, homeSections, isResumable } from './homeContent';
+import './home.css';
 
-const ALL_TOPICS = 'All Topics';
-
-const FALLBACK_CATEGORIES = [
-  ALL_TOPICS,
-  'Artificial Intelligence',
-  'Creative Design',
-  'Advanced Mathematics',
-  'Digital Economics',
-  'Neuroscience',
-];
-
-function lessonBackground(lesson, fallback = 'var(--card-fallback)') {
-  if (!lesson?.imageUrl) {
-    return { backgroundImage: fallback };
-  }
-
-  return {
-    backgroundImage: `var(--card-image-overlay), url(${lesson.imageUrl})`,
-    backgroundSize: 'cover',
-    backgroundPosition: 'center',
-  };
+function watchUrl(lesson, resume = false) {
+  return `/watch?lesson=${lesson.id}${resume ? '&resume=1' : ''}`;
 }
 
-function flattenUniqueLessons(sections) {
-  const seen = new Set();
-  const items = [];
-
-  sections.forEach((section) => {
-    section.items.forEach((item) => {
-      if (!item?.id || seen.has(item.id)) return;
-      seen.add(item.id);
-      items.push(item);
-    });
-  });
-
-  return items;
+function LessonCover({ lesson }) {
+  const url = lesson.imageUrl;
+  const [failedUrl, setFailedUrl] = useState('');
+  const available = url && url !== failedUrl;
+  return (
+    <div className="relative grid aspect-video w-full min-w-0 place-items-center overflow-hidden rounded-control bg-[var(--surface-container-high)]">
+      {available ? (
+        <img
+          src={url}
+          alt=""
+          decoding="async"
+          loading="lazy"
+          onError={() => setFailedUrl(url)}
+          className="absolute inset-0 size-full object-cover"
+        />
+      ) : (
+        <BookOpenText size={30} strokeWidth={1.5} className="text-[var(--accent-primary)]" aria-hidden="true" />
+      )}
+    </div>
+  );
 }
 
-function lessonKey(lesson) {
-  return String(lesson?.id || '');
+function FeaturedCover({ url }) {
+  const [shape, setShape] = useState('loading');
+  if (!url || shape === 'failed') return null;
+
+  return (
+    <div
+      className="home-featured-art"
+      data-shape={shape}
+      style={{ '--lesson-artwork': `url(${JSON.stringify(url)})` }}
+      aria-hidden="true"
+    >
+      <img
+        src={url}
+        alt=""
+        decoding="async"
+        fetchpriority="high"
+        onLoad={({ currentTarget: image }) => {
+          setShape(image.naturalWidth / image.naturalHeight < 1.5 ? 'narrow' : 'wide');
+        }}
+        onError={() => setShape('failed')}
+      />
+    </div>
+  );
 }
 
-function uniqueLessons(lessons) {
-  const seen = new Set();
-  const items = [];
-
-  lessons.forEach((lesson) => {
-    const key = lessonKey(lesson);
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    items.push(lesson);
-  });
-
-  return items;
+function FeaturedLesson({ lesson, user, onLoginRequest }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const resume = Boolean(user && isResumable(lesson));
+  const coverUrl = lesson.coverUrl || lesson.imageUrl;
+  return (
+    <section
+      className="home-featured relative isolate grid min-w-0 items-end overflow-hidden rounded-card border border-[var(--border-subtle)] shadow-token-sm"
+      aria-labelledby="home-featured-title"
+      data-home-lesson={lesson.id}
+      data-home-section="featured"
+    >
+      <FeaturedCover key={coverUrl} url={coverUrl} />
+      <div className="home-featured-copy relative min-w-0 space-y-2.5 md:space-y-3">
+        <h1 id="home-featured-title" className="font-[var(--font-display)] text-[clamp(1.5rem,2.5vw,2.75rem)] font-extrabold leading-[1.12] tracking-tight [overflow-wrap:anywhere]">
+          <bdi>{lesson.title}</bdi>
+        </h1>
+        {lesson.description && (
+          <p dir="auto" className="home-featured-description line-clamp-2 max-w-[52ch] text-sm leading-relaxed [overflow-wrap:anywhere] [text-align:match-parent] md:line-clamp-3">
+            {lesson.description}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button onClick={() => navigate(watchUrl(lesson, resume))}>
+            <Play size={17} aria-hidden="true" />
+            {t(resume ? 'dashboard.continueWatching' : 'dashboard.watchNow')}
+          </Button>
+          {!user && <Button variant="secondary" onClick={() => navigate('/browse')}>{t('ux5.navBrowse')}</Button>}
+        </div>
+      </div>
+      <LessonActionButton
+        lesson={lesson}
+        user={user}
+        onLoginRequest={onLoginRequest}
+        compact
+        className="absolute end-3 top-3 bg-[var(--surface-elevated)] text-[var(--text-primary)]"
+      />
+    </section>
+  );
 }
 
-function lessonsForCategory(lessons, activeCategory) {
-  const unique = uniqueLessons(lessons);
-  if (activeCategory === ALL_TOPICS) return unique;
-  return unique.filter((lesson) => lesson.categoryName === activeCategory);
+function HomeLessonCard({ lesson, resume, showDate, user, onLoginRequest }) {
+  const { formatDate, formatNumber, t } = useI18n();
+  const date = showDate && formatDate(lesson.createdAt);
+  return (
+    <article data-home-lesson={lesson.id} className="relative min-w-0 rounded-card border border-[var(--border-subtle)] bg-[var(--surface-elevated)]">
+      <Link
+        to={watchUrl(lesson, resume)}
+        className={`group focus-ring motion-interactive block h-full rounded-card p-2 hover:shadow-token-sm ${resume ? 'md:grid md:grid-cols-[minmax(6rem,8rem)_minmax(0,1fr)] md:items-center md:gap-2.5' : ''}`}
+      >
+        <LessonCover lesson={lesson} />
+        <div className="min-w-0 px-1 pb-1.5 pt-2 md:pb-2">
+          <h3 className="line-clamp-2 text-sm font-bold leading-snug [overflow-wrap:anywhere] group-hover:text-[var(--accent-primary)]">
+            <bdi>{lesson.title}</bdi>
+          </h3>
+          <p className="mt-1 text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]"><bdi>{lesson.teacherName}</bdi></p>
+          {date && <p className="mt-1 text-xs text-[var(--text-secondary)]">{date}</p>}
+          {resume && (
+            <div className="mt-2 space-y-1">
+              <div className="h-1 overflow-hidden rounded-full bg-[var(--surface-container-highest)]" aria-hidden="true">
+                <div className="h-full rounded-full bg-[image:var(--accent-gradient)]" style={{ width: `${lesson.progress}%` }} />
+              </div>
+              <p className="text-xs font-medium text-[var(--accent-primary)]">
+                {t('watch.continueFrom', { progress: formatNumber(lesson.progress / 100, { style: 'percent' }) })}
+              </p>
+            </div>
+          )}
+        </div>
+      </Link>
+      <LessonActionButton
+        lesson={lesson}
+        user={user}
+        onLoginRequest={onLoginRequest}
+        compact
+        className={`absolute end-2 top-2 bg-[var(--surface-elevated)] text-[var(--text-primary)] ${resume ? 'md:end-auto md:start-2' : ''}`}
+      />
+    </article>
+  );
 }
 
-function takeAvoidingSeen(lessons, seenIds, limit, minUnseen = 3) {
-  const unique = uniqueLessons(lessons);
-  const unseen = unique.filter((lesson) => !seenIds.has(lessonKey(lesson)));
-  const minimum = Math.min(limit, minUnseen);
-  const source = unseen.length >= minimum ? unseen : unique;
-  return source.slice(0, limit);
+function LessonsSection({ id, label, lessons, to, linkLabel, resume = false, showDate = false, user, onLoginRequest }) {
+  if (!lessons.length) return null;
+
+  return (
+    <SurfaceCard padding="sm" className="space-y-2.5" aria-labelledby={`home-${id}-title`} data-home-section={id}>
+      <div className="flex flex-wrap items-center justify-between gap-x-3">
+        <h2 id={`home-${id}-title`} className="title-lg [overflow-wrap:anywhere]">{label}</h2>
+        {to && (
+          <Link to={to} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-control text-sm font-semibold text-[var(--accent-primary)]">
+            {linkLabel}<ArrowRight size={15} className="rtl:scale-x-[-1]" aria-hidden="true" />
+          </Link>
+        )}
+      </div>
+      <div className={`grid gap-2.5 min-[360px]:grid-cols-2 ${resume ? 'lg:grid-cols-3' : 'md:grid-cols-3 xl:grid-cols-4'}`}>
+        {lessons.map(lesson => (
+          <HomeLessonCard key={lesson.id} lesson={lesson} resume={resume} showDate={showDate} user={user} onLoginRequest={onLoginRequest} />
+        ))}
+      </div>
+    </SurfaceCard>
+  );
 }
 
-function railScrollState(node) {
-  if (!node) return { canScrollLeft: false, canScrollRight: false };
-  const maxScrollLeft = Math.max(0, node.scrollWidth - node.clientWidth);
-  return {
-    canScrollLeft: node.scrollLeft > 2,
-    canScrollRight: node.scrollLeft < maxScrollLeft - 2,
-  };
+function CreatorWorkspace({ projects, hasFeatured }) {
+  const { t, formatDate } = useI18n();
+  const navigate = useNavigate();
+  const Title = hasFeatured ? 'h2' : 'h1';
+  return (
+    <SurfaceCard as="aside" elevated padding="sm" className="min-w-0 space-y-2" aria-labelledby="home-studio-title" data-home-section="workspace">
+      <div className="flex flex-wrap items-center justify-between gap-x-3">
+        <Title id="home-studio-title" className="title-lg">{t(projects.length ? 'ux5.recentProjects' : 'navigation.studio')}</Title>
+        <Link to="/studio?view=lessons" className="focus-ring inline-flex min-h-11 items-center gap-1 rounded-control text-sm font-semibold text-[var(--accent-primary)]">
+          {t('navigation.studio')}
+          <ArrowRight size={14} className="rtl:scale-x-[-1]" aria-hidden="true" />
+        </Link>
+      </div>
+      <Button onClick={() => navigate('/studio?view=lessons&create=1')}>
+        <Plus size={18} aria-hidden="true" />
+        {t('navigation.createLesson')}
+      </Button>
+      {projects.length > 0 && (
+        <ul className="divide-y divide-[var(--border-subtle)]">
+          {projects.map(project => {
+            const status = project.is_published ? 'published' : ['ready', 'processing', 'queued', 'failed'].includes(project.status)
+              ? project.status : 'draft';
+            return (
+              <li key={project.id} data-home-lesson={project.id}>
+                <Link
+                  to={`/studio?view=editor&lesson=${project.id}`}
+                  className="focus-ring motion-interactive flex min-h-14 min-w-0 items-center gap-3 rounded-control px-1.5 py-2 hover:bg-[var(--hover-accent-soft)]"
+                >
+                  <span className="grid size-9 shrink-0 place-items-center rounded-control bg-[var(--hover-accent-soft)] text-[var(--accent-primary)]" aria-hidden="true">
+                    <FileText size={16} />
+                  </span>
+                  <span className="min-w-0">
+                    <bdi className="line-clamp-2 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{project.title}</bdi>
+                    <span className="mt-0.5 block text-xs text-[var(--text-secondary)]">
+                      {t(`common.${status}`)}{project.created_at && <> · {formatDate(project.created_at)}</>}
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </SurfaceCard>
+  );
 }
 
 export default function Home({ searchQuery, user, onLoginRequest }) {
   const navigate = useNavigate();
-  const recommendedRailRef = useRef(null);
-  const storedDashboardState = useMemo(() => readRouteSessionState('dashboard', user), [user]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [sections, setSections] = useState([]);
-  const [activeCategory, setActiveCategory] = useState(
-    () => String(storedDashboardState.activeCategory || ALL_TOPICS),
-  );
-  const [recommendedRailState, setRecommendedRailState] = useState({
-    canScrollLeft: false,
-    canScrollRight: false,
-  });
-
-  useEffect(() => {
-    writeRouteSessionState('dashboard', user, {
-      activeCategory,
-      scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
-    });
-  }, [activeCategory, user]);
+  const { t } = useI18n();
+  const userId = user?.id;
+  const canCreate = ['teacher', 'publisher'].includes(normalizeUserRole(user));
+  const query = String(searchQuery || '').trim();
+  const stored = useMemo(() => readRouteSessionState('dashboard', user), [user]);
+  const [activeCategory, setActiveCategory] = useState(() => stored.activeCategory || ALL_TOPICS);
+  const [catalog, setCatalog] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const [workspace, setWorkspace] = useState(null);
+  const requestKey = JSON.stringify([userId ?? null, query, attempt]);
+  const current = catalog?.requestKey === requestKey ? catalog : null;
+  const loading = !current;
 
   useEffect(() => onRouteReset('dashboard', () => {
-    clearRouteSessionState('dashboard', user);
     setActiveCategory(ALL_TOPICS);
-    if (recommendedRailRef.current) recommendedRailRef.current.scrollLeft = 0;
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }), [user]);
+  }), []);
 
   useEffect(() => {
-    if (loading || !storedDashboardState.scrollY) return undefined;
-    const restoreId = window.requestAnimationFrame(() => {
-      window.scrollTo({ top: Number(storedDashboardState.scrollY) || 0, behavior: 'auto' });
-    });
-    return () => window.cancelAnimationFrame(restoreId);
-  }, [loading, storedDashboardState.scrollY]);
-
-  useEffect(() => {
-    const persistScroll = () => {
-      writeRouteSessionState('dashboard', user, {
-        activeCategory,
-        scrollY: window.scrollY,
-      });
-    };
-    window.addEventListener('pagehide', persistScroll);
-    window.addEventListener('beforeunload', persistScroll);
+    const persist = () => writeRouteSessionState('dashboard', user, { activeCategory, scrollY: window.scrollY });
+    window.addEventListener('pagehide', persist);
     return () => {
-      persistScroll();
-      window.removeEventListener('pagehide', persistScroll);
-      window.removeEventListener('beforeunload', persistScroll);
+      persist();
+      window.removeEventListener('pagehide', persist);
     };
   }, [activeCategory, user]);
 
   useEffect(() => {
-    let active = true;
+    if (loading || !stored.scrollY) return undefined;
+    const frame = requestAnimationFrame(() => window.scrollTo({ top: Number(stored.scrollY) || 0, behavior: 'auto' }));
+    return () => cancelAnimationFrame(frame);
+  }, [loading, stored.scrollY]);
 
-    async function loadDiscovery() {
-      setLoading(true);
-      setError('');
-
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
       try {
-        const feed = await fetchCatalogFeed({ query: searchQuery, limit: 14 });
-        const mapped = sectionsFromFeed(feed);
-        if (!active) return;
-        setSections(mapped);
-      } catch (_feedError) {
+        let sections;
         try {
-          const catalog = await fetchCatalog();
-          if (!active) return;
-          setSections(fallbackSections(catalog));
-        } catch (catalogError) {
-          if (!active) return;
-          setError(catalogError.message || 'Could not load discovery feed.');
-          setSections([]);
+          sections = sectionsFromFeed(await fetchCatalogFeed({ query, limit: 14 }, { signal }));
+        } catch (error) {
+          if (signal.aborted) return;
+          sections = fallbackSections(await fetchCatalog()).map(section => ({
+            ...section,
+            items: section.items.filter(lesson => catalogTextIncludes(lesson.title, query)),
+          }));
         }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
+        if (!signal.aborted) setCatalog({ requestKey, sections });
+      } catch {
+        if (!signal.aborted) setCatalog({ requestKey, sections: [], error: true });
       }
     }
-
-    loadDiscovery();
-
-    return () => {
-      active = false;
-    };
-  }, [searchQuery]);
-
-  const allLessons = useMemo(() => flattenUniqueLessons(sections), [sections]);
-
-  const categories = useMemo(() => {
-    const unique = Array.from(
-      new Set(allLessons.map((lesson) => String(lesson.categoryName || '').trim()).filter(Boolean)),
-    );
-
-    if (!unique.length) {
-      return FALLBACK_CATEGORIES;
-    }
-
-    return [ALL_TOPICS, ...unique.slice(0, 5)];
-  }, [allLessons]);
+    load();
+    return () => controller.abort();
+  }, [query, requestKey]);
 
   useEffect(() => {
-    if (!categories.includes(activeCategory)) {
-      setActiveCategory(ALL_TOPICS);
-    }
-  }, [activeCategory, categories]);
+    if (!canCreate || !userId) return undefined;
+    let active = true;
+    fetchProjects({ limit: 6 })
+      .then(payload => {
+        if (active) setWorkspace({ userId, projects: Array.isArray(payload) ? payload : payload?.results || [] });
+      })
+      .catch(() => {
+        if (active) setWorkspace(null);
+      });
+    return () => { active = false; };
+  }, [canCreate, userId]);
 
-  const scopedLessons = useMemo(
-    () => lessonsForCategory(allLessons, activeCategory),
-    [activeCategory, allLessons],
-  );
-
-  const featuredLesson = useMemo(() => {
-    if (activeCategory !== ALL_TOPICS) {
-      return scopedLessons[0] || null;
-    }
-    return sections[0]?.items?.[0] || allLessons[0] || null;
-  }, [activeCategory, allLessons, scopedLessons, sections]);
-
-  const continueLessons = useMemo(() => (
-    scopedLessons
-      .filter((lesson) => lesson.progress > 0 && lesson.progress < 100)
-      .slice(0, 4)
-  ), [scopedLessons]);
-
-  const recommendedLessons = useMemo(() => {
-    const recommendedSection = sections.find((section) => section.key === 'recommended');
-    const bySection = recommendedSection?.items?.length
-      ? recommendedSection.items
-      : sections.slice(1).flatMap((section) => section.items);
-    const pool = bySection.length ? bySection : allLessons;
-    return uniqueLessons(pool).slice(0, 10);
-  }, [allLessons, sections]);
-
-  const filteredRecommended = useMemo(() => {
-    const candidates = activeCategory === ALL_TOPICS
-      ? recommendedLessons
-      : uniqueLessons([
-          ...recommendedLessons.filter((lesson) => lesson.categoryName === activeCategory),
-          ...scopedLessons,
-        ]);
-    const seenAbove = new Set(
-      [featuredLesson, ...continueLessons]
-        .map(lessonKey)
-        .filter(Boolean),
-    );
-    return takeAvoidingSeen(candidates, seenAbove, 10, 4);
-  }, [activeCategory, continueLessons, featuredLesson, recommendedLessons, scopedLessons]);
-
-  const bentoLessons = useMemo(() => {
-    const seenAbove = new Set(
-      [featuredLesson, ...continueLessons, ...filteredRecommended]
-        .map(lessonKey)
-        .filter(Boolean),
-    );
-    return takeAvoidingSeen(scopedLessons, seenAbove, 5);
-  }, [continueLessons, featuredLesson, filteredRecommended, scopedLessons]);
-
-  const trendingLessons = useMemo(() => {
-    const sorted = [...scopedLessons]
-      .sort((left, right) => Number(right.views || 0) - Number(left.views || 0));
-    const seenAbove = new Set(
-      [featuredLesson, ...continueLessons, ...filteredRecommended, ...bentoLessons]
-        .map(lessonKey)
-        .filter(Boolean),
-    );
-    return takeAvoidingSeen(sorted, seenAbove, 5);
-  }, [bentoLessons, continueLessons, featuredLesson, filteredRecommended, scopedLessons]);
-
-  const topicRailTitle = activeCategory === ALL_TOPICS ? 'Explore by topic' : `More in ${activeCategory}`;
-
-  const updateRecommendedRailState = useCallback(() => {
-    setRecommendedRailState(railScrollState(recommendedRailRef.current));
-  }, []);
-
-  useEffect(() => {
-    const node = recommendedRailRef.current;
-    if (!node) return undefined;
-
-    updateRecommendedRailState();
-    const handleScroll = () => updateRecommendedRailState();
-    const resizeTimeout = window.setTimeout(handleScroll, 0);
-
-    node.addEventListener('scroll', handleScroll, { passive: true });
-    window.addEventListener('resize', handleScroll);
-
-    return () => {
-      window.clearTimeout(resizeTimeout);
-      node.removeEventListener('scroll', handleScroll);
-      window.removeEventListener('resize', handleScroll);
-    };
-  }, [filteredRecommended.length, updateRecommendedRailState]);
-
-  const scrollRecommendedRail = useCallback((direction) => {
-    const node = recommendedRailRef.current;
-    if (!node) return;
-    node.scrollBy({
-      left: Math.round(node.clientWidth * 0.82) * direction,
-      behavior: 'smooth',
-    });
-    window.setTimeout(updateRecommendedRailState, 350);
-  }, [updateRecommendedRailState]);
-
-  const openLesson = (lessonId) => navigate(`/watch?lesson=${lessonId}`);
+  const sections = current?.sections;
+  const lessons = useMemo(() => catalogLessons(sections || []), [sections]);
+  const categories = [ALL_TOPICS, ...new Set(lessons.map(lesson => lesson.categoryName).filter(Boolean))];
+  const selectedCategory = categories.includes(activeCategory) ? activeCategory : ALL_TOPICS;
+  const { featured, continuing, recentProjects, recommended, following, recent: newLessons } = homeSections({
+    lessons,
+    sections: sections || [],
+    projects: canCreate && workspace?.userId === userId ? workspace.projects : [],
+    signedIn: Boolean(user),
+    category: selectedCategory,
+  });
+  const lessonActions = { user, onLoginRequest };
+  const browseLabel = t('ux5.navBrowse');
+  const recommendationLabel = selectedCategory === ALL_TOPICS
+    ? t(user ? 'ux6.recommendedLessons' : 'ux6.exploreLessons')
+    : t('dashboard.moreInCategory', { category: selectedCategory });
 
   return (
-    <div className="space-y-12 pb-10">
-      {featuredLesson && (
-        <section className="relative -mx-3 overflow-hidden rounded-[1.75rem] sm:-mx-6 lg:-mx-8" aria-label="Featured lesson">
-          <LessonActionButton
-            lesson={featuredLesson}
-            user={user}
-            onLoginRequest={onLoginRequest}
-            compact
-            className="absolute right-5 top-24 z-20 bg-[color:rgba(255,255,255,0.9)] text-slate-700 sm:right-9"
-          />
-          <div className="relative h-[66vh] min-h-[540px] max-h-[860px]">
-            <div className="absolute inset-0" style={lessonBackground(featuredLesson, 'var(--hero-fallback)')} />
-            <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(7,10,16,0.1)_6%,rgba(7,10,16,0.44)_44%,rgba(7,10,16,0.86)_100%)]" />
-            <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(7,10,16,0.84)_2%,rgba(7,10,16,0.24)_57%,rgba(7,10,16,0.62)_100%)]" />
-
-            <div className="relative z-10 flex h-full items-end px-5 pb-10 pt-24 sm:px-9 sm:pb-14 lg:px-12 lg:pb-16">
-              <div className="max-w-3xl space-y-5">
-                <div className="flex flex-wrap items-center gap-3 text-xs">
-                  <span className="rounded-full border border-[color:rgba(208,188,255,0.3)] bg-[color:rgba(208,188,255,0.2)] px-3 py-1.5 font-semibold uppercase tracking-[0.14em] text-[color:var(--media-text-on-image)]">
-                    ✦︎ AI Academy Original
-                  </span>
-                  <span className="rounded-full bg-[color:var(--media-pill-bg)] px-3 py-1.5 font-semibold uppercase tracking-[0.14em] text-[color:var(--media-text-on-image)]">
-                    {featuredLesson.categoryName || 'AI Mastery'}
-                  </span>
-                </div>
-
-                <h1 className="font-['Manrope'] text-[2.4rem] font-extrabold leading-[0.95] tracking-[-0.05em] text-[color:var(--media-text-on-image)] sm:text-[3.3rem] lg:text-[4.45rem]">
-                  {featuredLesson.title}
-                </h1>
-
-                <p className="max-w-2xl text-sm leading-relaxed text-[color:var(--media-text-on-image)] opacity-90 sm:text-base">
-                  {featuredLesson.description || 'Master the foundations of modern intelligence with guided cinematic lessons, transcript-first context, and practical studio workflows.'}
-                </p>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <Button size="lg" onClick={() => openLesson(featuredLesson.id)}>
-                    <PlayCircle size={18} />
-                    <span>Watch Now</span>
-                  </Button>
-                  <Button variant="secondary" size="lg" onClick={() => navigate('/watch')}>
-                    <span>Lesson Details</span>
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      <section className="-mt-4">
-        <div className="rail-scroll flex items-center gap-3 overflow-x-auto pb-2">
-          {categories.map((category) => {
-            const selected = category === activeCategory;
-            return (
-              <button
-                key={category}
-                type="button"
-                onClick={() => setActiveCategory(category)}
-                className={`focus-ring whitespace-nowrap rounded-full px-5 py-2 text-sm font-semibold transition ${
-                  selected
-                    ? (category === ALL_TOPICS
-                        ? 'bg-[var(--accent-primary)] text-[var(--accent-inverse)]'
-                        : 'bg-[image:var(--accent-gradient)] text-[var(--accent-inverse)]'
-                      )
-                    : 'token-surface-elevated text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {category}
-              </button>
-            );
-          })}
+    <PageContainer width="full" gap="md" motion="enter">
+      {loading && <p role="status" className="body-md">{t('ux6.loadingLessons')}</p>}
+      {(featured || canCreate) && (
+        <div className={`grid min-w-0 items-start gap-4 ${canCreate && featured ? 'xl:grid-cols-[minmax(0,1fr)_minmax(16rem,19rem)]' : ''}`}>
+          {featured && <FeaturedLesson lesson={featured} {...lessonActions} />}
+          {canCreate && <CreatorWorkspace projects={recentProjects} hasFeatured={Boolean(featured)} />}
         </div>
-      </section>
+      )}
 
-      {loading && (
-        <SurfaceCard elevated className="space-y-2">
-          <p className="label-sm">Loading</p>
-          <p className="body-md">Building your personalized dashboard...</p>
+      {current?.error && (
+        <SurfaceCard as="div" variant="danger" padding="sm" className="flex flex-wrap items-center justify-between gap-3" role="alert">
+          <p className="text-[var(--feedback-danger-fg)]">{t('dashboard.loadError')}</p>
+          <Button variant="secondary" onClick={() => setAttempt(count => count + 1)}>{t('common.retry')}</Button>
         </SurfaceCard>
       )}
 
-      {error && (
-        <SurfaceCard elevated className="space-y-2">
-          <p className="label-sm">Feed Notice</p>
-          <p className="text-sm text-[color:var(--feedback-danger-fg)]">{error}</p>
-        </SurfaceCard>
-      )}
+      <LessonsSection
+        id="continue"
+        label={t('dashboard.continueWatching')}
+        lessons={continuing}
+        to="/history"
+        linkLabel={t('dashboard.viewHistory')}
+        resume
+        {...lessonActions}
+      />
 
-      {!loading && continueLessons.length > 0 && (
-        <section className="space-y-5">
-          <div className="flex items-center justify-between">
-            <h2 className="font-['Manrope'] text-2xl font-bold tracking-[-0.02em] text-[var(--text-primary)]">Continue Watching</h2>
+      {categories.length > 2 && (
+        <section aria-label={t('browse.categories')} className="rail-scroll flex items-center gap-2 overflow-x-auto p-1" data-home-section="categories">
+          {categories.map(category => (
             <button
+              key={category}
               type="button"
-              onClick={() => navigate('/history')}
-              className="focus-ring text-sm font-semibold text-[var(--accent-primary)]"
+              onClick={() => setActiveCategory(category)}
+              aria-pressed={category === selectedCategory}
+              className="focus-ring motion-interactive min-h-11 shrink-0 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm font-semibold text-[var(--text-secondary)] hover:bg-[var(--hover-surface)] aria-pressed:border-[var(--accent-primary)] aria-pressed:bg-[var(--hover-accent-soft)] aria-pressed:text-[var(--accent-primary)]"
             >
-              View History
+              {category === ALL_TOPICS ? t('dashboard.allTopics') : <bdi>{category}</bdi>}
             </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
-            {continueLessons.map((lesson) => (
-              <article key={`continue-${lesson.id}`} className="group relative overflow-hidden rounded-2xl token-surface-elevated p-0 transition hover:-translate-y-0.5">
-                <LessonActionButton
-                  lesson={lesson}
-                  user={user}
-                  onLoginRequest={onLoginRequest}
-                  compact
-                  className="absolute right-3 top-3 z-20 bg-[color:rgba(255,255,255,0.9)] text-slate-700"
-                />
-                <button type="button" onClick={() => openLesson(lesson.id)} className="focus-ring block w-full text-left">
-                  <div className="relative aspect-video" style={lessonBackground(lesson)}>
-                    <div className="absolute inset-0 bg-black/10 transition group-hover:bg-black/0" />
-                    <span className="absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100">
-                      <span className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-black/50 text-white">
-                        <PlayCircle size={24} />
-                      </span>
-                    </span>
-
-                    <div className="absolute bottom-0 left-0 right-0 h-1 bg-black/30">
-                      <div className="h-full bg-[image:var(--accent-gradient)]" style={{ width: `${Math.max(8, lesson.progress || 0)}%` }} />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5 p-4">
-                    <p className="line-clamp-1 text-sm font-semibold text-[var(--text-primary)]">{lesson.title}</p>
-                    <p className="text-xs text-[var(--text-secondary)]">{lesson.teacherName} • {Math.max(1, Math.ceil((100 - (lesson.progress || 0)) * (lesson.durationMinutes || 10) / 100))}m left</p>
-                  </div>
-                </button>
-              </article>
-            ))}
-          </div>
+          ))}
         </section>
       )}
 
-      {!loading && filteredRecommended.length > 0 && (
-        <section className="space-y-5 overflow-hidden">
-          <div className="flex items-center justify-between">
-            <h2 className="font-['Manrope'] text-2xl font-bold tracking-[-0.02em] text-[var(--text-primary)]">Recommended For You</h2>
-            <div className="hidden items-center gap-2 sm:flex">
-              <button
-                type="button"
-                aria-label="Scroll recommended lessons left"
-                onClick={() => scrollRecommendedRail(-1)}
-                disabled={!recommendedRailState.canScrollLeft}
-                className={`focus-ring inline-flex h-9 w-9 items-center justify-center rounded-full token-surface-elevated text-[var(--text-secondary)] transition ${
-                  recommendedRailState.canScrollLeft ? 'hover:text-[var(--text-primary)]' : 'cursor-not-allowed opacity-40'
-                }`}
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <button
-                type="button"
-                aria-label="Scroll recommended lessons right"
-                onClick={() => scrollRecommendedRail(1)}
-                disabled={!recommendedRailState.canScrollRight}
-                className={`focus-ring inline-flex h-9 w-9 items-center justify-center rounded-full token-surface-elevated text-[var(--text-secondary)] transition ${
-                  recommendedRailState.canScrollRight ? 'hover:text-[var(--text-primary)]' : 'cursor-not-allowed opacity-40'
-                }`}
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
-          </div>
+      <LessonsSection id="recommended" label={recommendationLabel} lessons={recommended} to="/browse" linkLabel={browseLabel} {...lessonActions} />
+      <LessonsSection id="following" label={t('ux6.followingLessons')} lessons={following} {...lessonActions} />
+      <LessonsSection id="recent" label={t('ux6.recentLessons')} lessons={newLessons} to="/browse" linkLabel={browseLabel} showDate {...lessonActions} />
 
-          <div ref={recommendedRailRef} className="rail-scroll flex gap-5 overflow-x-auto pb-2">
-            {filteredRecommended.map((lesson) => (
-              <article key={`recommended-${lesson.id}`} className="relative w-[300px] shrink-0">
-                <LessonActionButton
-                  lesson={lesson}
-                  user={user}
-                  onLoginRequest={onLoginRequest}
-                  compact
-                  className="absolute right-3 top-3 z-20 bg-[color:rgba(255,255,255,0.9)] text-slate-700"
-                />
-                <button type="button" className="focus-ring block w-full text-left" onClick={() => openLesson(lesson.id)}>
-                  <div className="mb-3 aspect-video overflow-hidden rounded-2xl" style={lessonBackground(lesson)} />
-                  <p className="line-clamp-2 font-['Manrope'] text-lg font-bold tracking-[-0.02em] text-[var(--text-primary)]">{lesson.title}</p>
-                  <div className="mt-2 flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                    <span>{lesson.teacherName}</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock3 size={12} />
-                      {formatDuration(lesson.durationMinutes)}
-                    </span>
-                  </div>
-                </button>
-              </article>
-            ))}
-          </div>
-        </section>
+      {!loading && !current?.error && !lessons.length && (
+        <EmptyState
+          contained
+          icon={BookOpenText}
+          titleAs={canCreate ? 'h2' : 'h1'}
+          title={t(query ? 'dashboard.noSearchTitle' : 'ux2.catalogEmpty')}
+          description={t(query ? 'dashboard.noSearchBody' : 'ux2.catalogEmptyBody')}
+          action={<Button onClick={() => navigate('/browse')}>{browseLabel}</Button>}
+        />
       )}
-
-      {!loading && bentoLessons.length > 0 && (
-        <section className="space-y-6">
-          <h2 className="inline-flex items-center gap-2 font-['Manrope'] text-2xl font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-            <span className="material-symbols-outlined text-[1.2rem] text-[var(--accent-primary)]">auto_awesome</span>
-            <span>{topicRailTitle}</span>
-          </h2>
-
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-4 md:grid-rows-2 md:[grid-auto-rows:minmax(9rem,auto)]">
-            <article className="relative md:col-span-2 md:row-span-2">
-              <LessonActionButton
-                lesson={bentoLessons[0]}
-                user={user}
-                onLoginRequest={onLoginRequest}
-                compact
-                className="absolute right-4 top-4 z-20 bg-[color:rgba(255,255,255,0.9)] text-slate-700"
-              />
-              <button
-                type="button"
-                onClick={() => openLesson(bentoLessons[0].id)}
-                className="focus-ring relative h-full w-full overflow-hidden rounded-3xl p-0 text-left"
-              >
-                <div className="absolute inset-0" style={lessonBackground(bentoLessons[0])} />
-                <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0.1)_0%,rgba(0,0,0,0.72)_100%)]" />
-                <div className="relative flex h-full min-h-[320px] flex-col justify-end gap-2 p-6 pr-14">
-                  <span className="inline-flex h-9 w-9 items-center justify-center rounded-2xl border border-white/20 bg-black/20 text-white">
-                    <span className="material-symbols-outlined">neurology</span>
-                  </span>
-                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[color:var(--media-text-on-image)]">Masterclass</p>
-                  <p className="font-['Manrope'] text-2xl font-extrabold tracking-[-0.03em] text-[color:var(--media-text-on-image)]">{bentoLessons[0].title}</p>
-                  <p className="text-xs text-[color:var(--media-text-on-image)] opacity-85">{bentoLessons[0].teacherName}</p>
-                </div>
-              </button>
-            </article>
-
-            {bentoLessons.slice(1, 5).map((lesson) => (
-              <article key={`bento-${lesson.id}-${lesson.title}`} className="relative">
-                <LessonActionButton
-                  lesson={lesson}
-                  user={user}
-                  onLoginRequest={onLoginRequest}
-                  compact
-                  className="absolute right-3 top-3 z-20 bg-[color:rgba(255,255,255,0.9)] text-slate-700"
-                />
-                <button
-                  type="button"
-                  onClick={() => openLesson(lesson.id)}
-                  className="focus-ring relative h-full w-full overflow-hidden rounded-3xl p-0 text-left"
-                >
-                  <div className="absolute inset-0" style={lessonBackground(lesson)} />
-                  <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,0.12)_0%,rgba(0,0,0,0.7)_100%)]" />
-                  <div className="relative flex h-full min-h-[150px] flex-col justify-end p-4 pr-12">
-                    <span className="mb-3 inline-flex h-8 w-8 items-center justify-center rounded-xl border border-white/20 bg-black/20 text-white">
-                      <span className="material-symbols-outlined text-[1rem]">auto_awesome</span>
-                    </span>
-                    <p className="line-clamp-2 text-sm font-semibold text-[color:var(--media-text-on-image)]">{lesson.title}</p>
-                  </div>
-                </button>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {!loading && trendingLessons.length > 0 && (
-        <section className="space-y-5">
-          <h2 className="font-['Manrope'] text-2xl font-bold tracking-[-0.02em] text-[var(--text-primary)]">Trending Now</h2>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
-            {trendingLessons.map((lesson, index) => (
-              <article key={`trending-${lesson.id}`} className="relative">
-                <LessonActionButton
-                  lesson={lesson}
-                  user={user}
-                  onLoginRequest={onLoginRequest}
-                  compact
-                  className="absolute right-3 top-3 z-20 bg-[color:rgba(255,255,255,0.9)] text-slate-700"
-                />
-                <button
-                  type="button"
-                  onClick={() => openLesson(lesson.id)}
-                  className="focus-ring flex min-h-20 w-full items-center gap-4 rounded-2xl token-surface-elevated p-4 pr-14 text-left transition hover:bg-[color:var(--surface-muted)]"
-                >
-                  <span className="font-['Manrope'] text-4xl font-extrabold italic tracking-[-0.04em] text-[var(--outline)]">{index + 1}</span>
-                  <span>
-                    <span className="line-clamp-2 block text-sm font-semibold text-[var(--text-primary)]">{lesson.title}</span>
-                    <span className="mt-1 block text-[0.66rem] font-semibold uppercase tracking-[0.12em] text-[var(--text-secondary)]">
-                      {formatViews(lesson.views)}
-                    </span>
-                  </span>
-                </button>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {!loading && allLessons.length === 0 && (
-        <SurfaceCard elevated className="space-y-3 text-center">
-          <p className="title-lg text-[var(--text-primary)]">No lessons matched your search</p>
-          <p className="body-md">Try a broader keyword or continue in the full catalog.</p>
-        </SurfaceCard>
-      )}
-    </div>
+    </PageContainer>
   );
 }

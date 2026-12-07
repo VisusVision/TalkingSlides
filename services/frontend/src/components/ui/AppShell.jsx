@@ -1,7 +1,5 @@
-import { useState } from 'react';
 import Header from './Header';
-import SideRail from './SideRail';
-import MobileBottomNav from './MobileBottomNav';
+import { useI18n } from '../../i18n/I18nProvider';
 
 export default function AppShell({
   searchQuery,
@@ -12,11 +10,16 @@ export default function AppShell({
   onLogout,
   children,
 }) {
-  const [railCollapsed, setRailCollapsed] = useState(true);
-  const railExpanded = !railCollapsed;
+  const { direction, t } = useI18n();
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-[var(--bg)] pb-24 md:pb-14">
+    <div className="relative min-h-screen bg-[var(--bg)]" dir={direction}>
+      <a
+        href="#main-content"
+        className="focus-ring sr-only focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-[80] focus:rounded-control focus:bg-[var(--surface)] focus:px-4 focus:py-2 focus:text-[var(--text-primary)]"
+      >
+        {t('navigation.skipToContent')}
+      </a>
 
       <Header
         searchQuery={searchQuery}
@@ -26,19 +29,13 @@ export default function AppShell({
         onLoginRequest={onLoginRequest}
         onLogout={onLogout}
       />
-
-      <SideRail
-        user={user}
-        collapsed={railCollapsed}
-        expanded={railExpanded}
-        onToggleCollapse={() => setRailCollapsed((prev) => !prev)}
-      />
-
-      <MobileBottomNav user={user} />
-
-      <div className={`relative pl-0 transition-[padding] duration-slow ease-token-in-out ${railExpanded ? 'md:pl-[16rem] xl:pl-[18rem]' : 'md:pl-[5rem]'}`}>
-        <main className="mx-auto max-w-[1700px] px-3 pb-20 sm:px-6 md:pb-16 lg:px-8">{children}</main>
-      </div>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="mx-auto w-full min-w-0 max-w-[1720px] scroll-mt-24 px-3 pb-10 pt-3 sm:px-5 md:pb-12 lg:px-7"
+      >
+        {children}
+      </main>
     </div>
   );
 }

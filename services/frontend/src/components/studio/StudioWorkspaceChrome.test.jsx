@@ -63,15 +63,18 @@ describe('Studio workspace chrome', () => {
 
     expect(host.querySelector('[data-testid="studio-slide-rail"]')).toBeTruthy();
     expect(host.querySelector('[data-selected="true"]').className).toContain('motion-studio-selection');
-    const buttons = host.querySelectorAll('button[aria-label^="Select slide"]');
+    const buttons = [...host.querySelectorAll('button')].filter((button) => button.textContent.startsWith('Select slide'));
     expect(buttons[0]).toHaveAttribute('aria-current', 'true');
     await act(async () => buttons[1].click());
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ key: 'two' }), 1);
 
-    await act(async () => {
-      buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-    });
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ key: 'two' }), 1);
+    onSelect.mockClear();
+    buttons[0].focus();
+    const moveFocus = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+    await act(async () => buttons[0].dispatchEvent(moveFocus));
+    expect(moveFocus.defaultPrevented).toBe(true);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'two' }), 1);
+    expect(document.activeElement).toBe(buttons[1]);
 
     await act(async () => {
       buttons[0].dispatchEvent(new MouseEvent('contextmenu', {
@@ -276,8 +279,8 @@ describe('Studio workspace chrome', () => {
 
     let heading = host.querySelector('[data-testid="studio-inspector-heading"]');
     expect(heading.textContent).toContain('Denetleyici');
-    expect(heading.textContent).toContain('Engel yok');
-    expect(heading.outerHTML).not.toContain('No blockers');
+    expect(heading.textContent).toContain('Sahne 1');
+    expect(heading.textContent).not.toContain('Engel yok');
     expect(heading.querySelector('dl')).toHaveAttribute('aria-label', 'Denetleyici bağlamı');
 
     document.documentElement.lang = 'ar';
@@ -315,8 +318,8 @@ describe('Studio workspace chrome', () => {
 
     const workflow = host.querySelector('[data-testid="studio-workflow-strip"]');
     expect(workflow).toBeTruthy();
-    expect(workflow).toHaveAttribute('aria-label', 'Studio workflow');
-    expect(host.textContent).toContain('AI-assisted studio flow');
+    expect(workflow).toHaveAttribute('aria-label', 'Production');
+    expect(host.textContent).toContain('Production');
     expect(host.textContent).toContain('Edit');
     expect(host.querySelector('[aria-current="step"]').textContent).toContain('Review');
   });

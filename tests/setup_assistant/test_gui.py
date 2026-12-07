@@ -12,6 +12,7 @@ from PySide6 import QtWidgets
 
 from tools.setup_assistant.gui import SetupAssistantWindow
 from tools.setup_assistant.models import CheckResult, CheckRun, CheckStatus, Profile, Severity
+from tools.setup_assistant.services import ServiceController, ServiceSnapshot, ServiceStatus
 
 
 @pytest.fixture(scope="module")
@@ -53,9 +54,9 @@ def test_all_sections_render(window: SetupAssistantWindow) -> None:
     assert [window.navigation.item(index).text() for index in range(7)] == [
         "Overview",
         "Repository",
-        "Requirements",
-        "System Diagnostics",
-        "Services",
+        "Prerequisites",
+        "Health Center",
+        "Service Control",
         "Configuration",
         "Report",
     ]
@@ -90,7 +91,7 @@ def test_onboarding_page_loads_and_repository_actions_are_gated(
 ) -> None:
     value = SetupAssistantWindow(tmp_path / "missing")
     try:
-        assert value.navigation.currentRow() == 1
+        assert value.navigation.currentRow() == 0
         assert "Missing:" in value.repository_state.text()
         buttons = value.service_cards["api"]["buttons"]
         assert not buttons["start"].isEnabled()
@@ -136,11 +137,40 @@ def test_system_only_continuation(
         value.close()
 
 
-def test_valid_repository_service_actions_are_enabled(window: SetupAssistantWindow) -> None:
+def test_service_controls_follow_observed_state(window: SetupAssistantWindow) -> None:
     buttons = window.service_cards["api"]["buttons"]
-    assert buttons["start"].isEnabled()
-    assert buttons["stop"].isEnabled()
-    assert buttons["restart"].isEnabled()
+    assert not buttons['start'].isEnabled()
+    assert not buttons['open'].isEnabled()
+    api = ServiceController.definition('api')
+    window._update_service_card(ServiceSnapshot(api, ServiceStatus.STOPPED, 'Stopped', exit_code=0))
+    assert buttons['start'].isEnabled()
+    assert not buttons['stop'].isEnabled()
+    window._update_service_card(ServiceSnapshot(api, ServiceStatus.RUNNING, 'Running', exit_code=0, open_ready=True, open_url='http://localhost:13800'))
+    assert not buttons['start'].isEnabled()
+    assert buttons['stop'].isEnabled()
+    assert buttons['open'].isEnabled()
+
+
+def test_close_cancels_active_worker_and_waits_for_thread(window, application):
+    import threading
+
+    ready = threading.Event()
+
+    def run(cancel):
+        ready.set()
+        assert cancel.wait(5)
+        return None
+
+    window.show()
+    window._start_task('Test bounded operation', run, lambda _: None)
+    assert ready.wait(3)
+    assert not window.close()
+    deadline = time.monotonic() + 5
+    while window._task_thread is not None and time.monotonic() < deadline:
+        application.processEvents()
+        time.sleep(0.01)
+    assert window._task_thread is None
+    assert not window.isVisible()
 
 
 def test_runtime_profile_selection(window: SetupAssistantWindow) -> None:

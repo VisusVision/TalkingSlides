@@ -75,6 +75,7 @@ export default function TaskStatus({
   action = null,
   className = '',
   progressLabel = '',
+  showProgressTitle = true,
   live = 'polite',
   ...props
 }) {
@@ -130,7 +131,7 @@ export default function TaskStatus({
       {hasDeterminateProgress && (
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-3 text-[0.68rem] font-semibold text-[var(--text-secondary)]">
-            <span>{stage || title}</span>
+            {showProgressTitle ? <span>{stage || title}</span> : <span aria-hidden="true" />}
             <span>{resolvedProgressLabel}</span>
           </div>
           <div

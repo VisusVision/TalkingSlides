@@ -61,6 +61,7 @@ export function normalizeLesson(input, fallbackBadge = '') {
     badge: fallbackBadge || (lesson.is_recommended ? 'Recommended' : ''),
     createdAt: lesson.created_at || null,
     imageUrl: lesson.thumbnail_url || lesson.cover_url || '',
+    coverUrl: lesson.cover_url || '',
     followerCount: Number(lesson.follower_count || lesson.publisher_follower_count || 0),
     isFollowingPublisher: Boolean(lesson.is_following_publisher || lesson.publisher_is_following),
   };

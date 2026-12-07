@@ -87,13 +87,16 @@ def release_upload_names(version: str) -> tuple[str, ...]:
     return (*release_artifact_names(version), CHECKSUM_NAME)
 
 
-def write_version_runtime_hook(version: str, target: Path) -> Path:
+def write_version_runtime_hook(version: str, target: Path, revision: str = "") -> Path:
     validate_package_version(version)
+    if revision and (not re.fullmatch(r"[0-9a-f]{40}", revision) or "-rc." not in version):
+        raise ValueError("A candidate pin requires a full Git SHA and a release-candidate package version.")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
         "from __future__ import annotations\n\n"
         "import os\n\n"
-        f"os.environ.setdefault({DISPLAY_VERSION_ENV!r}, {version!r})\n",
+        f"os.environ[{DISPLAY_VERSION_ENV!r}] = {version!r}\n"
+        f"os.environ['TALKINGSLIDES_SETUP_TARGET_REVISION'] = {revision!r}\n",
         encoding="utf-8",
     )
     return target

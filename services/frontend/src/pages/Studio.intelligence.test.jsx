@@ -295,14 +295,14 @@ describe('predicted rerender impact preview', () => {
   it('preserves per-slide avatar layout in prediction payloads and scene controls', () => {
     const source = readFileSync('src/pages/Studio.jsx', 'utf8');
     expect(source).toContain("'avatar_layout'");
-    expect(source).toContain('Avatar position');
-    expect(source).toContain('Avatar size');
-    expect(source).toContain('Avatar visibility');
+    expect(source).toContain("ux2.avatarPosition");
+    expect(source).toContain("ux2.avatarSize");
+    expect(source).toContain("ux2.avatarVisibility");
     expect(source).toContain('handleAvatarLayoutChange');
     expect(source).toContain('transcriptEditorRef.current?.updateAvatarLayout');
-    expect(source).toContain('Inherit publisher default');
-    expect(source).toContain('Layout settings do not enable avatar rendering.');
-    expect(source).toContain("avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.position)");
+    expect(source).toContain('ux2.inherit');
+    expect(source).toContain('ux2.avatarNote');
+    expect(source).toContain("avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.position, t)");
     expect(source).toContain('effectiveAvatarLayout');
   });
 
@@ -326,7 +326,7 @@ describe('predicted rerender impact preview', () => {
     expect(source).toContain('workflowRenderReady');
     expect(source).toContain('workflowCanPublish');
     expect(source).toContain('creatorPrimaryAction');
-    expect(source).toContain('creatorSecondaryActions');
+    expect(source).toContain('selectedModeration?.can_publish === true');
     expect(source).toContain('projectCanPublishFromModeration(selectedLesson, selectedModeration)');
     expect(source).toContain('projectRenderReady(selectedLesson)');
     expect(source).not.toContain('publish score');

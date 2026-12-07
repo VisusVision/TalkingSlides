@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 
 
@@ -192,6 +193,7 @@ CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS")
 CORS_ALLOWED_ORIGINS = _env_list("CORS_ALLOWED_ORIGINS")
 _CORS_ALLOW_ALL_ORIGINS_REQUESTED = _env_bool("CORS_ALLOW_ALL_ORIGINS", default=DEBUG)
 CORS_ALLOW_ALL_ORIGINS = bool(DEBUG and _CORS_ALLOW_ALL_ORIGINS_REQUESTED)
+CORS_ALLOW_HEADERS = (*default_headers, "x-draft-revision")
 CORS_ALLOW_CREDENTIALS = _env_bool("CORS_ALLOW_CREDENTIALS", default=True)
 
 # ---------------------------------------------------------------------------
@@ -998,6 +1000,9 @@ VISUAL_MODERATION_BLOCK_RENDER_ON_REJECTION = os.environ.get(
     "false",
 ).lower() in {"1", "true", "yes", "on"}
 VISUAL_MODERATION_PHASE = os.environ.get("VISUAL_MODERATION_PHASE", "visual_asset_scan").strip() or "visual_asset_scan"
+VISUAL_OUTAGE_REVIEW_MODE = os.environ.get("VISUAL_OUTAGE_REVIEW_MODE", "off").strip().lower()
+G1_D2_STATIC_PPTX_REVIEW_ENABLED = DEBUG and _env_bool("G1_D2_STATIC_PPTX_REVIEW_ENABLED", False)
+G1_SHADOW_REVIEW_LESSON = os.environ.get("G1_SHADOW_REVIEW_LESSON", "").strip()
 VISUAL_MODERATION_SCAN_COVER = os.environ.get("VISUAL_MODERATION_SCAN_COVER", "true").lower() in {
     "1", "true", "yes", "on"
 }

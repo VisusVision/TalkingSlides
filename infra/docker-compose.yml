@@ -56,7 +56,7 @@ services:
     image: ai_academy_api:local
     user: root
     entrypoint: [ "sh", "/usr/local/bin/local-storage-entrypoint.sh" ]
-    command: [ "sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn --bind 0.0.0.0:8000 --workers 2 config.wsgi:application" ]
+    command: [ "sh", "-c", "python manage.py check_storage_backend && python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn --bind 0.0.0.0:8000 --workers 2 config.wsgi:application" ]
     ports:
       - "8000:8000"
     volumes:
@@ -71,12 +71,12 @@ services:
       - ../tests:/app/tests:ro
       - ../infra/dockerfiles/local-storage-entrypoint.sh:/usr/local/bin/local-storage-entrypoint.sh:ro
       - ../storage_local:/app/storage_local
+      # Keep collectstatic output out of the bind-mounted checkout.
+      - api_staticfiles:/app/staticfiles
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
-      minio:
         condition: service_started
     environment:
       <<: *visual-moderation-env
@@ -392,6 +392,8 @@ services:
   # MinIO – local S3-compatible object storage
   # ----------------------------------------------------------
   minio:
+    profiles:
+      - s3
     image: minio/minio:latest
     restart: unless-stopped
     networks:
@@ -453,6 +455,7 @@ services:
 # Named volumes
 # ----------------------------------------------------------
 volumes:
+  api_staticfiles:
   postgres_data:
   minio_data:
   redis_data:

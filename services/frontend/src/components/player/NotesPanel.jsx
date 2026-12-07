@@ -1,6 +1,8 @@
-import { CheckCircle2, ChevronDown, NotebookPen } from 'lucide-react';
+import { useId } from 'react';
+import { CheckCircle2, ChevronDown, PencilLine } from 'lucide-react';
 import Button from '../ui/Button';
 import SurfaceCard from '../ui/SurfaceCard';
+import { useI18n } from '../../i18n/I18nProvider';
 
 export default function NotesPanel({
   notes,
@@ -13,66 +15,54 @@ export default function NotesPanel({
   collapsed = false,
   onToggle,
 }) {
+  const { t } = useI18n();
+  const contentId = useId();
+
   return (
-    <SurfaceCard className="space-y-3">
+    <SurfaceCard padding="sm" className="space-y-3">
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="label-sm">Study Notes</p>
-          <h2 className="title-lg mt-1 text-[var(--text-primary)]">Personal Notebook</h2>
-        </div>
-        <div className="flex items-center gap-2">
-          <NotebookPen size={17} className="text-[var(--text-secondary)]" />
-          {typeof onToggle === 'function' && (
-            <button
-              type="button"
-              onClick={onToggle}
-              className="focus-ring inline-flex h-8 w-8 items-center justify-center rounded-full token-surface text-[var(--text-secondary)]"
-              aria-label={collapsed ? 'Expand study notes' : 'Collapse study notes'}
-            >
-              <ChevronDown
-                size={15}
-                className={`transition ${collapsed ? '-rotate-90' : 'rotate-0'}`}
-              />
-            </button>
-          )}
-        </div>
+        <h2 className="title-lg flex min-h-11 items-center gap-2">
+          <PencilLine size={18} className="shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+          {t('watch.personalNotebook')}
+        </h2>
+        {typeof onToggle === 'function' && (
+          <button
+            type="button"
+            onClick={onToggle}
+            className="header-icon shrink-0"
+            aria-label={collapsed ? t('watch.expandStudyNotes') : t('watch.collapseStudyNotes')}
+            aria-expanded={!collapsed}
+            aria-controls={contentId}
+          >
+            <ChevronDown size={15} aria-hidden="true" className={collapsed ? '' : 'rotate-180'} />
+          </button>
+        )}
       </div>
 
-      {!collapsed && (
-        <>
-          <div className="token-glass rounded-2xl p-3">
-            <textarea
-              value={notes}
-              onChange={(event) => onNotesChange(event.target.value)}
-              placeholder="Capture ideas, definitions, and questions while watching..."
-              className="focus-ring min-h-[220px] w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[color:var(--surface-elevated)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
-            />
-          </div>
+      <div id={contentId} hidden={collapsed} className="space-y-3">
+        <textarea
+          value={notes}
+          onChange={(event) => onNotesChange(event.target.value)}
+          placeholder={t('watch.notesPlaceholder')}
+          aria-label={t('watch.personalNotebook')}
+          dir="auto"
+          className="focus-ring min-h-[144px] w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-low)] p-3 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--outline)]"
+        />
 
-          <div className="flex items-center justify-between gap-2">
-            <p className="inline-flex items-center gap-1 text-xs text-[var(--text-secondary)]">
-              <CheckCircle2 size={13} />
-              {savedAtLabel || 'Auto-saved locally'}
-              {unsaved ? ' - unsaved changes' : ''}
-            </p>
-            <Button size="sm" onClick={onSave}>
-              {saveActionLabel}
-            </Button>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="inline-flex items-center gap-1 text-xs text-[var(--text-secondary)]">
+            <CheckCircle2 size={13} aria-hidden="true" />
+            {unsaved ? t('watch.unsavedChanges') : savedAtLabel || t('watch.autoSavedLocally')}
+          </p>
+          <Button size="sm" onClick={onSave}>{saveActionLabel}</Button>
+        </div>
 
-          {saveHint && (
-            <p className="rounded-xl bg-[color:color-mix(in_srgb,var(--surface-muted),transparent_6%)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-              {saveHint}
-            </p>
-          )}
-        </>
-      )}
-
-      {collapsed && (
-        <p className="text-xs text-[var(--text-secondary)]">
-          Notes are collapsed. Expand to continue editing your draft.
-        </p>
-      )}
+        {saveHint && (
+          <p className="rounded-control bg-[var(--surface-container-low)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+            {saveHint}
+          </p>
+        )}
+      </div>
     </SurfaceCard>
   );
 }

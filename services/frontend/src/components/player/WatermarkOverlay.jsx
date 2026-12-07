@@ -9,6 +9,8 @@ const WATERMARK_POSITIONS = [
   'left-[30%] bottom-[32%]',
 ];
 
+const CAPTION_SAFE_ALIGNMENTS = ['justify-start', 'justify-center', 'justify-end'];
+
 function envEnabled(value) {
   return String(value ?? 'true').trim().toLowerCase() !== 'false';
 }
@@ -23,7 +25,7 @@ function textSeed(value) {
     .reduce((sum, char) => sum + char.charCodeAt(0), 0);
 }
 
-export default function WatermarkOverlay({ lesson, watermark }) {
+export default function WatermarkOverlay({ lesson, watermark, captionsActive = false }) {
   const payload = watermark || lesson?.watermark || {};
   const enabled = truthy(payload?.enabled);
   const text = String(payload?.text || '').trim();
@@ -45,20 +47,24 @@ export default function WatermarkOverlay({ lesson, watermark }) {
 
   if (!enabled || !text || !uiEnabled) return null;
 
-  const positionClass = WATERMARK_POSITIONS[(basePosition + tick) % WATERMARK_POSITIONS.length];
+  const position = (basePosition + tick) % WATERMARK_POSITIONS.length;
+  const captionSafeAlignment = CAPTION_SAFE_ALIGNMENTS[position % CAPTION_SAFE_ALIGNMENTS.length];
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden" aria-hidden="true">
       <div
-        className={[
-          'pointer-events-none absolute max-w-[78%] select-none rounded-md border border-white/20',
-          'bg-black/20 px-3 py-1.5 text-[11px] font-semibold leading-tight text-white/80 shadow-lg',
-          'backdrop-blur-[1px] sm:text-xs',
-          positionClass,
-        ].join(' ')}
-        style={{ textShadow: '0 1px 2px rgba(0,0,0,0.65)' }}
+        className={captionsActive
+          ? `absolute left-14 right-2 top-2 flex ${captionSafeAlignment}`
+          : `absolute max-w-[78%] ${WATERMARK_POSITIONS[position]}`}
       >
-        {text}
+        <div
+          dir="auto"
+          data-watermark=""
+          className={`min-w-0 select-none rounded-md border border-white/20 bg-black/20 px-3 text-[11px] font-semibold leading-tight text-white/80 shadow-lg backdrop-blur-[1px] [overflow-wrap:anywhere] sm:text-xs ${captionsActive ? 'py-1' : 'py-1.5'}`}
+          style={{ textShadow: '0 1px 2px rgba(0,0,0,0.65)' }}
+        >
+          {text}
+        </div>
       </div>
     </div>
   );

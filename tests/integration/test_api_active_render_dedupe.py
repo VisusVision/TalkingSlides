@@ -1,3 +1,4 @@
+from django.test import TestCase
 # pyright: reportMissingImports=false
 
 import os
@@ -24,7 +25,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
-from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
+from rest_framework.test import force_authenticate
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from core import views  # noqa: E402
 from core.models import Job, Project, RenderFollowUpIntent, TranscriptPage, UserProfile  # noqa: E402
@@ -117,7 +119,8 @@ def _capture_dispatch(monkeypatch) -> _CapturedCelery:
 def _post_rerender(teacher, project):
     request = APIRequestFactory().post(f"/api/v1/projects/{project.id}/rerender/", {}, format="json")
     force_authenticate(request, user=teacher)
-    return views.ProjectRerenderView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        return views.ProjectRerenderView.as_view()(request, project_id=project.id)
 
 
 def _patch_transcript_page(teacher, project, page, text: str):
@@ -127,7 +130,8 @@ def _patch_transcript_page(teacher, project, page, text: str):
         format="json",
     )
     force_authenticate(request, user=teacher)
-    return views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        return views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
 
 def _age_job(job: Job, *, hours: int = 4) -> Job:
@@ -266,7 +270,8 @@ def test_transcript_triggered_rerender_records_targeted_followup_with_existing_a
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert response.data["rerender_job"] is None
@@ -319,7 +324,8 @@ def test_transcript_followup_targeted_intent_unions_second_text_edit(tmp_path, m
                 format="json",
             )
             force_authenticate(request, user=teacher)
-            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+            with TestCase.captureOnCommitCallbacks(execute=True):
+                response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
             assert response.status_code == 200
             assert response.data["deduped"] is True
 
@@ -363,7 +369,8 @@ def test_transcript_structural_action_records_full_followup_with_existing_active
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectTranscriptActionView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptActionView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert response.data["rerender_job"] is None
@@ -410,7 +417,8 @@ def test_transcript_text_edit_keeps_existing_full_followup_intent(tmp_path, monk
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     intent = RenderFollowUpIntent.objects.get(project=project)
@@ -446,7 +454,8 @@ def test_transcript_triggered_rerender_creates_new_job_when_no_active_job_exists
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert response.data["rerender_job"]["status"] == "pending"
@@ -615,7 +624,8 @@ def test_transcript_followup_ignores_terminal_intent_when_creating_pending(
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     pending = RenderFollowUpIntent.objects.get(project=project, status=RenderFollowUpIntent.STATUS_PENDING)

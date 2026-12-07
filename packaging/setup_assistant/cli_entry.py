@@ -7,4 +7,8 @@ from tools.setup_assistant.cli import main
 
 
 if __name__ == "__main__":
+    # Redirected Windows output can use a legacy console code page.
+    # Escape unsupported characters so a completed command can still report its result.
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stderr.reconfigure(errors="backslashreplace")
     raise SystemExit(main())

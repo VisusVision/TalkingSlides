@@ -1,0 +1,89 @@
+.home-featured {
+  --hero-shade: #0c1324;
+  min-height: 20rem;
+  background: radial-gradient(ellipse at 78% 10%, #283854, var(--hero-shade) 73%);
+  color: #fff;
+}
+
+.home-featured-art,
+.home-featured-art::before,
+.home-featured-art::after,
+.home-featured-art img {
+  position: absolute;
+  inset: 0;
+}
+
+.home-featured-art {
+  z-index: -1;
+  overflow: hidden;
+}
+
+.home-featured-art::before {
+  content: '';
+  background: center / cover var(--lesson-artwork);
+  filter: blur(20px) saturate(.85);
+  transform: scale(1.14);
+}
+
+.home-featured-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 32%;
+}
+
+.home-featured-art[data-shape="narrow"] img {
+  height: 15rem;
+  object-fit: contain;
+  object-position: center top;
+}
+
+.home-featured-art::after {
+  content: '';
+  background: linear-gradient(180deg, #0c132414, #0c13244d 24%, #0c1324e8 58%, var(--hero-shade));
+}
+
+.home-featured-copy {
+  width: 100%;
+  padding: 10rem clamp(1rem, 4vw, 3rem) clamp(1rem, 4vw, 3rem);
+  background: linear-gradient(180deg, transparent 7.5rem, #0c1324d9 10rem, var(--hero-shade));
+}
+
+.home-featured-description {
+  color: #e0e6f0;
+}
+
+.home-featured:not(:has(.home-featured-art)) .home-featured-copy {
+  padding-block-start: 3.5rem;
+  background: none;
+}
+
+@media (min-width: 768px) {
+  .home-featured {
+    --hero-direction: to right;
+    min-height: clamp(21rem, 29vw, 29rem);
+  }
+
+  [dir="rtl"] .home-featured {
+    --hero-direction: to left;
+  }
+
+  .home-featured-art[data-shape="narrow"] img {
+    inset-inline-start: 48%;
+    width: 52%;
+    height: 100%;
+    object-position: center;
+  }
+
+  .home-featured-art::after {
+    background:
+      linear-gradient(0deg, #0c132477, transparent 64%),
+      linear-gradient(var(--hero-direction), #0c1324fc 32%, #0c1324e6 46%, #0c13244d 68%, transparent);
+  }
+
+  .home-featured-copy {
+    max-width: min(62%, 36rem);
+    padding-block-start: 4.25rem;
+    background: none;
+  }
+}

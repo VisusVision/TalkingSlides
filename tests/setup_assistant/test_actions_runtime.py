@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import platform
 from pathlib import Path
-
-import pytest
 
 from tools.setup_assistant.actions import SafeActionExecutor
 from tools.setup_assistant.models import Profile
@@ -17,7 +14,8 @@ class FakeRunner:
 
     def run(self, spec, cancel_event=None):
         self.specs.append(spec)
-        return CommandResult(spec.argv, str(spec.cwd), 0, "ok\n", "progress\n", 1)
+        output = '[]' if '--format' in spec.argv and 'compose' in spec.argv else ''
+        return CommandResult(spec.argv, str(spec.cwd), 0, output, '', 1)
 
 
 def test_create_env_requires_confirmation(talking_slides_repo: Path) -> None:
@@ -40,37 +38,31 @@ def test_create_storage_is_narrow_and_idempotent(talking_slides_repo: Path) -> N
     assert not executor.execute("config.create_storage", talking_slides_repo, confirmed=True).changed
 
 
-def test_runtime_start_requires_confirmation(talking_slides_repo: Path) -> None:
-    result = RuntimeManager(talking_slides_repo, FakeRunner()).execute("start", Profile.CORE)
+def test_runtime_start_requires_confirmation(compose_repo: Path) -> None:
+    result = RuntimeManager(compose_repo, FakeRunner()).execute("start", Profile.CORE)
     assert not result.executed
     assert "confirmation" in result.error.lower()
 
 
-def test_avatar_start_requires_queue_risk_acknowledgement(talking_slides_repo: Path) -> None:
-    result = RuntimeManager(talking_slides_repo, FakeRunner()).execute(
+def test_avatar_start_requires_queue_risk_acknowledgement(compose_repo: Path) -> None:
+    result = RuntimeManager(compose_repo, FakeRunner()).execute(
         "start", Profile.AVATAR, confirmed=True
     )
     assert not result.executed
     assert "queued avatar" in result.error
 
 
-def test_runtime_status_is_read_only_and_executes_without_confirmation(talking_slides_repo: Path) -> None:
+def test_runtime_status_is_read_only_and_executes_without_confirmation(compose_repo: Path) -> None:
     runner = FakeRunner()
-    result = RuntimeManager(talking_slides_repo, runner).execute("status", Profile.TTS)
+    result = RuntimeManager(compose_repo, runner).execute("status", Profile.TTS)
     assert result.ok
     assert runner.specs
 
 
-def test_runtime_windows_command_uses_existing_wrapper(monkeypatch, talking_slides_repo: Path) -> None:
-    monkeypatch.setattr(platform, "system", lambda: "Windows")
-    preview = RuntimeManager(talking_slides_repo, FakeRunner()).preview("stop", Profile.CORE)
-    assert "windows-runtime.ps1" in preview
-    assert "-Stop" in preview
-
-
-def test_runtime_linux_stop_uses_compose_stop(monkeypatch, talking_slides_repo: Path) -> None:
-    monkeypatch.setattr(platform, "system", lambda: "Linux")
-    preview = RuntimeManager(talking_slides_repo, FakeRunner()).preview("stop", Profile.CORE)
+def test_runtime_stop_preview_uses_explicit_checkout_project(compose_repo: Path) -> None:
+    preview = RuntimeManager(compose_repo, FakeRunner()).preview("stop", Profile.CORE)
+    assert "--project-name talkingslides-" in preview
+    assert "--env-file" in preview
     assert "compose" in preview
     assert "stop" in preview
     assert "down" not in preview

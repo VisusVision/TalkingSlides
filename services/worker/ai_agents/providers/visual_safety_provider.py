@@ -124,11 +124,13 @@ class AzureContentSafetyVisualProvider(VisualModerationProvider):
                 reason="azure_content_safety_timeout",
             )
         except requests.RequestException as exc:
+            http_status = exc.response.status_code if exc.response is not None else None
             return self._provider_unavailable_result(
                 modality=modality,
                 location=location,
                 metadata=metadata,
-                reason="azure_content_safety_request_error",
+                reason=("azure_content_safety_service_unavailable" if http_status in {502, 503, 504}
+                        else "azure_content_safety_request_error"),
                 error=exc,
             )
         except (TypeError, ValueError, KeyError) as exc:

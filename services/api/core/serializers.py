@@ -1107,7 +1107,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             "avatar_processing_message", "avatar_visible", "avatar_available", "avatar_last_job_id",
             "avatar_updated_at", "avatar_engine_selected", "final_avatar_engine_chain", "avatar_placement",
             "avatar_runtime_settings", "avatar_runtime_status", "category_id", "category_name",
-            "category_slug", "has_draft", "draft_metadata", "created_at", "updated_at", "latest_job",
+            "category_slug", "has_draft", "draft_metadata", "draft_revision", "created_at", "updated_at", "latest_job",
         ]
         read_only_fields = [
             "id", "user", "user_name", "description",
@@ -1119,7 +1119,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             "avatar_processing_status", "avatar_processing_message", "avatar_available",
             "avatar_last_job_id", "avatar_updated_at", "avatar_engine_selected", "final_avatar_engine_chain", "avatar_placement",
             "avatar_runtime_settings", "avatar_runtime_status",
-            "category_id", "category_name", "category_slug", "has_draft", "draft_metadata",
+            "category_id", "category_name", "category_slug", "has_draft", "draft_metadata", "draft_revision",
             "created_at", "updated_at", "latest_job",
         ]
 

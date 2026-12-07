@@ -145,15 +145,18 @@ async function setupAuthenticatedLibrarySmoke(page) {
 }
 
 test('authenticated Library renders mocked learning collections', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const expectNoBrowserErrors = await setupAuthenticatedLibrarySmoke(page);
 
   await page.goto('/library');
 
   await expect(page.getByRole('heading', { name: 'Your Learning Hub' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'History' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'History', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Liked Lessons' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Following' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Playlists' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Following' })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: 'Playlists' })).toBeInViewport({ ratio: 1 });
 
   await expect(page.getByText('Continue where you left off.')).toBeVisible();
   await expect(page.getByText('Library Smoke History Lesson')).toBeVisible();

@@ -68,3 +68,7 @@ out/
 dist/
 .env*
 !.env.example
+
+/.g1-runtime/
+
+/.g1-venv/

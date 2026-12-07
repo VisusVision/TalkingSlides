@@ -21,7 +21,7 @@ from django.contrib import admin as django_admin  # noqa: E402
 from django.contrib.auth.models import User  # noqa: E402
 from django.core.management import call_command  # noqa: E402
 from django.test import RequestFactory  # noqa: E402
-from rest_framework.test import APIClient  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractClient as APIClient  # noqa: E402
 
 from ai_agents.admin import AdminReviewRequestAdmin  # noqa: E402
 from ai_agents.models import (  # noqa: E402
@@ -122,6 +122,7 @@ def _make_review(project: Project, *, status: str = "open") -> AdminReviewReques
     run = AgentRun.objects.filter(project=project).order_by("-id").first()
     return AdminReviewRequest.objects.create(
         project=project,
+        draft_revision=project.draft_revision,
         run=run,
         requested_by=project.user,
         status=status,

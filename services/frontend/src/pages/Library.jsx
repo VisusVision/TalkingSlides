@@ -1,3 +1,4 @@
+import Button from '../components/ui/Button';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, BookOpenText, Heart, History, ListPlus, PlayCircle, Users } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -7,16 +8,16 @@ import { usePageLoading } from '../components/ui/PageLoading';
 import Skeleton from '../components/ui/Skeleton';
 import SurfaceCard from '../components/ui/SurfaceCard';
 import EmptyState from '../components/ui/EmptyState';
-import { PageContainer, PageHeader, PageToolbar } from '../components/ui/PageLayout';
-import ProductGuidance from '../components/guidance/ProductGuidance';
+import { PageContainer, PageHeader, PageSearch, PageToolbar } from '../components/ui/PageLayout';
 import { useProductGuidanceCopy } from '../components/guidance/productGuidanceCopy';
+import { useI18n } from '../i18n/I18nProvider';
 import { normalizeLesson } from '../lib/content';
 
 const LIBRARY_TABS = [
-  { key: 'history', label: 'History', icon: History },
-  { key: 'liked', label: 'Liked Lessons', icon: Heart },
-  { key: 'following', label: 'Following', icon: Users },
-  { key: 'playlists', label: 'Playlists', icon: ListPlus },
+  { key: 'history', label: 'history.title', icon: History },
+  { key: 'liked', label: 'ux2.likedLessons', icon: Heart },
+  { key: 'following', label: 'ux2.followingPublishers', icon: Users },
+  { key: 'playlists', label: 'ux2.playlists', icon: ListPlus },
 ];
 
 function filterItems(items, query) {
@@ -82,13 +83,15 @@ function filterPlaylists(items, query) {
   ));
 }
 
-function EmptyPanel({ icon: Icon, title, body }) {
+function EmptyPanel({ icon: Icon, title, body, actions }) {
   return (
     <EmptyState
       icon={Icon}
       title={title}
       description={body}
-      className="rounded-lg bg-[color:var(--surface-muted)]/25"
+      action={actions}
+      compact
+      contained
     />
   );
 }
@@ -165,7 +168,7 @@ function SavedPlaylistCard({ playlist }) {
       <div className="min-w-0 space-y-2">
         <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
-            <p className="line-clamp-2 text-sm font-semibold text-[var(--text-primary)]">{playlist.title}</p>
+            <p className="line-clamp-2 text-sm font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]"><bdi>{playlist.title}</bdi></p>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
               {playlist.publisherName}{playlist.publisherUsername ? ` @${playlist.publisherUsername}` : ''}
             </p>
@@ -178,9 +181,9 @@ function SavedPlaylistCard({ playlist }) {
         {playlist.lessons.length ? (
           <div className="flex flex-wrap gap-1.5">
             {playlist.lessons.slice(0, 3).map((lesson) => (
-              <span key={lesson.id} className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--surface-container-high)] px-2.5 py-1 text-xs text-[var(--text-secondary)]">
+              <span key={lesson.id} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[var(--surface-container-high)] px-2.5 py-1 text-xs text-[var(--text-secondary)]">
                 <PlayCircle size={12} className="shrink-0 text-[var(--accent-primary)]" />
-                <span className="line-clamp-1">{lesson.title}</span>
+                <span dir="auto" className="min-w-0 truncate">{lesson.title}</span>
               </span>
             ))}
           </div>
@@ -234,12 +237,12 @@ function PublisherCard({ publisher }) {
         <div className="mt-4 border-t border-[var(--border-subtle)] pt-3">
           <p className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--outline)]">Latest videos</p>
           <div className="flex flex-wrap gap-2">
-          {latestLessons.slice(0, 3).map((lesson) => (
-            <span key={lesson.id} className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--surface-container-high)] px-2.5 py-1 text-xs text-[var(--text-secondary)]">
-              <PlayCircle size={12} className="shrink-0 text-[var(--accent-primary)]" />
-              <span className="line-clamp-1">{lesson.title}</span>
-            </span>
-          ))}
+            {latestLessons.slice(0, 3).map((lesson) => (
+              <span key={lesson.id} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[var(--surface-container-high)] px-2.5 py-1 text-xs text-[var(--text-secondary)]">
+                <PlayCircle size={12} className="shrink-0 text-[var(--accent-primary)]" />
+                <span dir="auto" className="min-w-0 truncate">{lesson.title}</span>
+              </span>
+            ))}
           </div>
         </div>
       )}
@@ -247,7 +250,8 @@ function PublisherCard({ publisher }) {
   );
 }
 
-export default function Library({ searchQuery }) {
+export default function Library({ searchQuery, onSearchQueryChange }) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const guidanceCopy = useProductGuidanceCopy();
   const [activeTab, setActiveTab] = useState('history');
@@ -312,63 +316,8 @@ export default function Library({ searchQuery }) {
     return itemTime > latestTime ? item : latest;
   }, null), [historyRows]);
 
-  const libraryGuidance = useMemo(() => {
-    if (latestIncompleteHistory) {
-      return {
-        status: 'ready',
-        title: guidanceCopy.libraryContinueTitle,
-        description: guidanceCopy.libraryContinueDescription,
-        primaryAction: {
-          label: guidanceCopy.libraryContinueAction,
-          onClick: () => navigate('/watch?lesson=' + latestIncompleteHistory.lesson.id + '&resume=1'),
-        },
-        items: [{
-          key: 'continue-history',
-          status: 'ready',
-          title: guidanceCopy.libraryContinueItemTitle,
-          description: guidanceCopy.libraryContinueItemDescription,
-        }],
-      };
-    }
-
-    if (likedRows.length > 0) {
-      return {
-        status: 'ready',
-        title: guidanceCopy.libraryLikedTitle,
-        description: guidanceCopy.libraryLikedDescription,
-        primaryAction: { label: guidanceCopy.libraryLikedAction, onClick: () => setActiveTab('liked') },
-        items: [],
-      };
-    }
-
-    if (followingRows.length > 0) {
-      return {
-        status: 'neutral',
-        title: guidanceCopy.libraryFollowingTitle,
-        description: guidanceCopy.libraryFollowingDescription,
-        primaryAction: { label: guidanceCopy.libraryFollowingAction, onClick: () => setActiveTab('following') },
-        items: [],
-      };
-    }
-
-    if (savedPlaylistRows.length > 0) {
-      return {
-        status: 'ready',
-        title: guidanceCopy.libraryPlaylistsTitle,
-        description: guidanceCopy.libraryPlaylistsDescription,
-        primaryAction: { label: guidanceCopy.libraryPlaylistsAction, onClick: () => setActiveTab('playlists') },
-        items: [],
-      };
-    }
-
-    return {
-      status: 'neutral',
-      title: guidanceCopy.libraryEmptyTitle,
-      description: guidanceCopy.libraryEmptyDescription,
-      primaryAction: { label: guidanceCopy.libraryEmptyAction, onClick: () => navigate('/browse') },
-      items: [],
-    };
-  }, [followingRows.length, guidanceCopy, latestIncompleteHistory, likedRows.length, navigate, savedPlaylistRows.length]);
+  const hasLibraryItems = Boolean(historyRows.length || likedRows.length || followingRows.length || savedPlaylistRows.length);
+  const browseAction = !hasLibraryItems && <Button onClick={() => navigate('/browse')}>{guidanceCopy.libraryEmptyAction}</Button>;
 
   const renderActivePanel = () => {
     const hasSearchQuery = String(searchQuery || '').trim().length > 0;
@@ -377,9 +326,10 @@ export default function Library({ searchQuery }) {
       if (!visibleHistory.length) {
         return (
           <EmptyPanel
+            actions={browseAction}
             icon={BookOpenText}
-            title={hasSearchQuery && historyRows.length ? 'No watched lessons match your search.' : 'No watched lessons yet.'}
-            body={hasSearchQuery && historyRows.length ? 'Try another search term.' : 'Lessons you start watching will appear here.'}
+            title={!hasLibraryItems ? guidanceCopy.libraryEmptyTitle : hasSearchQuery && historyRows.length ? 'No watched lessons match your search.' : 'No watched lessons yet.'}
+            body={!hasLibraryItems ? guidanceCopy.libraryEmptyDescription : hasSearchQuery && historyRows.length ? 'Try another search term.' : 'Lessons you start watching will appear here.'}
           />
         );
       }
@@ -396,6 +346,7 @@ export default function Library({ searchQuery }) {
       if (!visibleLiked.length) {
         return (
           <EmptyPanel
+            actions={browseAction}
             icon={Heart}
             title={hasSearchQuery && likedRows.length ? 'No liked lessons match your search.' : 'No liked lessons yet.'}
             body={hasSearchQuery && likedRows.length ? 'Try another search term.' : 'Liked lessons will appear here after you save them from Watch.'}
@@ -415,6 +366,7 @@ export default function Library({ searchQuery }) {
       if (!visibleFollowing.length) {
         return (
           <EmptyPanel
+            actions={browseAction}
             icon={Users}
             title={hasSearchQuery && followingRows.length ? 'No followed publishers match your search.' : 'You are not following any publishers yet.'}
             body={hasSearchQuery && followingRows.length ? 'Try another search term.' : 'Publishers you follow will appear here.'}
@@ -422,7 +374,7 @@ export default function Library({ searchQuery }) {
         );
       }
       return (
-        <div className="grid gap-3">
+        <div className="grid grid-cols-1 gap-3">
           {visibleFollowing.map((publisher) => (
             <PublisherCard key={publisher.id} publisher={publisher} />
           ))}
@@ -433,6 +385,7 @@ export default function Library({ searchQuery }) {
     if (!visibleSavedPlaylists.length) {
       return (
         <EmptyPanel
+          actions={browseAction}
           icon={ListPlus}
           title={hasSearchQuery && savedPlaylistRows.length ? 'No saved playlists match your search.' : 'No saved playlists yet.'}
           body={hasSearchQuery && savedPlaylistRows.length ? 'Try another search term.' : 'Saved playlists will appear here.'}
@@ -440,7 +393,7 @@ export default function Library({ searchQuery }) {
       );
     }
     return (
-      <div className="grid gap-3">
+      <div className="grid grid-cols-1 gap-3">
         {visibleSavedPlaylists.map((playlist) => (
           <SavedPlaylistCard key={playlist.id} playlist={playlist} />
         ))}
@@ -449,17 +402,23 @@ export default function Library({ searchQuery }) {
   };
 
   return (
-    <PageContainer width="standard" motion="enter" aria-busy={loading}>
+    <PageContainer width="wide" gap="sm" motion="enter" aria-busy={loading}>
       <PageHeader
-        eyebrow="Library"
-        title="Your Learning Hub"
+        title={t('ux2.libraryTitle')}
         titleSize="headline"
-        description="Continue watched lessons, revisit liked lessons, and keep up with publishers you follow."
         motion="fade"
+        actions={onSearchQueryChange && (
+          <PageSearch
+            value={searchQuery}
+            onChange={onSearchQueryChange}
+            label={t('navigation.globalSearchLabel')}
+            placeholder={t('navigation.globalSearchPlaceholder')}
+          />
+        )}
       />
 
-      <PageToolbar motion="fade" aria-label="Library sections">
-        <div className="rail-scroll flex min-w-0 flex-1 gap-2 overflow-x-auto pb-1">
+      <PageToolbar motion="fade" aria-label={t('ux2.libraryTabs')}>
+        <div className="grid w-full min-w-0 grid-cols-2 gap-1.5 p-1 sm:flex sm:flex-wrap">
           {LIBRARY_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.key;
@@ -468,14 +427,16 @@ export default function Library({ searchQuery }) {
                 key={tab.key}
                 type="button"
                 onClick={() => setActiveTab(tab.key)}
-                className={`focus-ring motion-interactive inline-flex shrink-0 items-center gap-2 rounded-full px-3.5 py-2 text-sm font-semibold active:scale-[0.98] ${
+                aria-pressed={active}
+                aria-controls="library-collection"
+                className={`focus-ring motion-interactive inline-flex min-h-11 min-w-0 items-center gap-2 rounded-control px-2.5 py-2 text-start text-sm font-semibold active:scale-[0.98] ${
                   active
-                    ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
-                    : 'token-surface text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--hover-accent-soft)] text-[var(--accent-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--hover-surface)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Icon size={15} />
-                <span>{tab.label}</span>
+                <Icon size={15} className="shrink-0" aria-hidden="true" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{t(tab.label)}</span>
               </button>
             );
           })}
@@ -483,25 +444,30 @@ export default function Library({ searchQuery }) {
       </PageToolbar>
 
 
-      {!loading && !error && (
-        <ProductGuidance
-          status={libraryGuidance.status}
-          eyebrow={guidanceCopy.libraryEyebrow}
-          title={libraryGuidance.title}
-          description={libraryGuidance.description}
-          primaryAction={libraryGuidance.primaryAction}
-          items={libraryGuidance.items}
-        />
+      {!loading && !error && activeTab === 'history' && !searchQuery?.trim() && latestIncompleteHistory && (
+        <SurfaceCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="min-w-0 text-sm font-semibold">{guidanceCopy.libraryContinueTitle}</h2>
+          <Button
+            size="sm"
+            aria-label={`${guidanceCopy.libraryContinueAction} · ${latestIncompleteHistory.lesson.title}`}
+            onClick={() => navigate(`/watch?lesson=${latestIncompleteHistory.lesson.id}&resume=1`)}
+          >
+            <PlayCircle size={16} aria-hidden="true" />
+            {guidanceCopy.libraryContinueAction}
+          </Button>
+        </SurfaceCard>
       )}
-      <SurfaceCard className="space-y-5">
+      <div id="library-collection" className="min-w-0">
         {loading ? (
           <LibraryPanelSkeleton tab={activeTab} />
         ) : error ? (
-          <p className="text-sm font-medium text-[color:var(--feedback-danger-fg)]">{error}</p>
+          <SurfaceCard padding="sm" variant="danger" role="alert">
+            <p className="text-sm font-medium text-[var(--feedback-danger-fg)]">{error}</p>
+          </SurfaceCard>
         ) : (
           renderActivePanel()
         )}
-      </SurfaceCard>
+      </div>
     </PageContainer>
   );
 }

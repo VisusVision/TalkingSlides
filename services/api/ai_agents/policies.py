@@ -74,8 +74,14 @@ def project_can_publish(project) -> bool:
     if project_has_unresolved_publication_block(project):
         return False
     if moderation == "admin_approved":
-        return True
+        return _publication_approval_is_current(project)
     return not visual_moderation_blocks_publish(project) and not video_frame_audit_blocks_publish(project)
+
+
+def _publication_approval_is_current(project) -> bool:
+    summary = getattr(project, "moderation_summary", None) or {}
+    recorded_revision = summary.get("publication_review_revision", summary.get("visual_publication_review_revision", 0))
+    return recorded_revision == getattr(project, "draft_revision", 0)
 
 
 def project_has_render_required_draft(project) -> bool:
@@ -258,6 +264,14 @@ def publication_block_payload(project) -> dict:
                 "Run Save & Rerender before publishing this draft."
             ),
             "reason": "draft_render_required",
+            "moderation_status": moderation,
+            "render_status": render_status,
+        }
+
+    if moderation == "admin_approved" and not _publication_approval_is_current(project):
+        return {
+            "detail": "Request publication review for the current saved revision.",
+            "reason": "stale_publication_review",
             "moderation_status": moderation,
             "render_status": render_status,
         }

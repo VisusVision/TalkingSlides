@@ -1,15 +1,17 @@
 import {
   AlertTriangle,
   ArrowDown,
-  ArrowRight,
   ArrowUp,
   Check,
   CheckCircle2,
   ChevronDown,
+  Circle,
+  Clapperboard,
   Clipboard,
   Copy,
   Clock3,
   LoaderCircle,
+  ImageOff,
   MoreVertical,
   PanelsTopLeft,
   Pencil,
@@ -18,7 +20,9 @@ import {
   X,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import AuthenticatedMediaThumbnail from './AuthenticatedMediaThumbnail';
+import { useI18n } from '../../i18n/I18nProvider';
 import { studioWorkspaceCopy } from './studioWorkspaceCopy';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
@@ -74,7 +78,10 @@ export function StudioSlideRail({
   supportsRename = false,
   className = '',
 }) {
-  const copy = studioWorkspaceCopy(useDocumentLocale());
+  const copy = useStudioWorkspaceCopy();
+  const { isRtl, t, formatNumber } = useI18n();
+  const sceneButtons = useRef([]);
+  const menuRef = useRef(null);
   const [contextMenu, setContextMenu] = useState(null);
   const [draggedIndex, setDraggedIndex] = useState(null);
   const [dragOverIndex, setDragOverIndex] = useState(null);
@@ -83,37 +90,59 @@ export function StudioSlideRail({
     if (!contextMenu) return undefined;
     const close = () => setContextMenu(null);
     window.addEventListener('click', close);
-    window.addEventListener('keydown', close);
+    const closeOnEscape = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      close();
+      contextMenu.trigger?.focus({ preventScroll: true });
+    };
+    menuRef.current?.querySelector('button:not([disabled])')?.focus({ preventScroll: true });
+    window.addEventListener('keydown', closeOnEscape);
     window.addEventListener('resize', close);
     window.addEventListener('scroll', close, true);
     return () => {
       window.removeEventListener('click', close);
-      window.removeEventListener('keydown', close);
+      window.removeEventListener('keydown', closeOnEscape);
       window.removeEventListener('resize', close);
       window.removeEventListener('scroll', close, true);
     };
   }, [contextMenu]);
 
   const actionDisabled = Boolean(readOnly || actionBusy);
-  const selectAdjacent = (index, direction) => {
-    const nextIndex = direction === 'up'
-      ? Math.max(0, index - 1)
-      : Math.min(scenes.length - 1, index + 1);
-    if (nextIndex !== index) onSelect?.(scenes[nextIndex], nextIndex);
+  const handleSceneKeyDown = (event, index) => {
+    const next = {
+      ArrowUp: index - 1,
+      ArrowDown: index + 1,
+      ArrowLeft: index + (isRtl ? 1 : -1),
+      ArrowRight: index + (isRtl ? -1 : 1),
+      Home: 0,
+      End: scenes.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+
+    event.preventDefault();
+    const nextIndex = Math.max(0, Math.min(scenes.length - 1, next));
+    onSelect?.(scenes[nextIndex], nextIndex);
+    sceneButtons.current[nextIndex]?.focus();
   };
 
   const openContextMenu = (event, scene, index) => {
     event.preventDefault();
     onSelect?.(scene, index);
+    const trigger = event.currentTarget.closest('button') || sceneButtons.current[index];
+    const bounds = trigger?.getBoundingClientRect();
+    const keyboardClick = event.clientX === 0 && event.clientY === 0;
     setContextMenu({
       scene,
       index,
-      x: Math.min(event.clientX, window.innerWidth - 220),
-      y: Math.min(event.clientY, window.innerHeight - 280),
+      trigger,
+      x: Math.max(8, Math.min(keyboardClick ? bounds?.left ?? 8 : event.clientX, window.innerWidth - 220)),
+      y: Math.max(8, Math.min(keyboardClick ? bounds?.bottom ?? 8 : event.clientY, window.innerHeight - 320)),
     });
   };
 
   const runContextAction = (handler) => {
+    contextMenu?.trigger?.focus({ preventScroll: true });
     setContextMenu(null);
     handler?.();
   };
@@ -121,10 +150,21 @@ export function StudioSlideRail({
   const menu = contextMenu ? createPortal(
     <div
       role="menu"
+      ref={menuRef}
       aria-label={copy.slideActions}
-      className="motion-popover-in fixed z-50 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1.5 shadow-xl"
+      className="motion-popover-in fixed z-[60] max-h-[calc(100dvh-1rem)] w-52 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1.5 shadow-xl"
       style={{ left: contextMenu.x, top: contextMenu.y }}
       onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const items = [...event.currentTarget.querySelectorAll('button:not([disabled])')];
+        if (items.length === 0) return;
+        const index = items.indexOf(document.activeElement);
+        const direction = event.key === 'ArrowUp' ? -1 : 1;
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + direction + items.length) % items.length;
+        items[next]?.focus();
+      }}
     >
       <SlideMenuItem
         icon={<Copy size={14} />}
@@ -183,17 +223,17 @@ export function StudioSlideRail({
       aria-label={copy.slides}
       aria-busy={loading}
       data-testid="studio-slide-rail"
-      className={`min-w-0 xl:sticky xl:top-4 xl:self-start ${className}`}
+      className={`min-w-0 xl:sticky xl:top-20 xl:self-start ${className}`}
     >
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)] p-2.5 shadow-token-xs">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2.5 shadow-token-xs">
         <div className="flex items-center gap-2">
           <PanelsTopLeft size={16} className="text-[var(--accent-primary)]" />
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">{copy.slides}</h2>
-            <p className="text-[0.68rem] text-[var(--text-secondary)]">{copy.slidesHint}</p>
+            <p className="sr-only">{copy.slidesHint}</p>
           </div>
           <span className="ms-auto rounded-full bg-[var(--surface-container-high)] px-2 py-0.5 text-xs text-[var(--text-secondary)]">
-            {scenes.length} {copy.slideCount}
+            {scenes.length}<span className="sr-only"> {copy.slideCount}</span>
           </span>
         </div>
 
@@ -214,7 +254,7 @@ export function StudioSlideRail({
           </div>
         ) : (
           <div
-            className="rail-scroll mt-3 flex gap-2 overflow-x-auto pb-2 xl:max-h-[calc(100vh-12rem)] xl:flex-col xl:overflow-y-auto xl:overflow-x-hidden xl:pr-1"
+            className="rail-scroll mt-3 flex snap-x gap-2.5 overflow-x-auto overscroll-contain p-1 xl:max-h-[calc(100dvh-11rem)] xl:snap-none xl:flex-col xl:overflow-y-auto xl:overflow-x-hidden"
             role="list"
           >
             {scenes.map((scene, index) => {
@@ -253,60 +293,61 @@ export function StudioSlideRail({
                   onContextMenu={(event) => openContextMenu(event, scene, index)}
                   data-selected={selected ? 'true' : undefined}
                   data-drop-target={dropTarget ? 'true' : undefined}
-                  className={`group motion-studio-selection relative min-w-40 rounded-xl border xl:min-w-0 ${
+                  className={`group motion-studio-selection relative w-40 shrink-0 snap-start rounded-xl border xl:w-full ${
                     selected
-                      ? 'border-[var(--accent-primary)] bg-[var(--surface-container-highest)] shadow-sm ring-2 ring-[color:var(--hover-accent-soft)]'
+                      ? 'border-[var(--accent-primary)] bg-[var(--hover-accent-soft)] shadow-token-xs ring-2 ring-[color:var(--hover-accent-soft)]'
                       : dropTarget
                         ? 'border-[var(--accent-primary)] bg-[color:var(--hover-accent-soft)]'
                         : 'border-transparent bg-[var(--surface-container-high)] hover:border-[var(--border-subtle)]'
                   }`}
                   title={copy.dragToReorder}
                 >
-                  {selected && (
-                    <span className="motion-nav-indicator absolute bottom-2 start-0 top-2 w-1 rounded-e-full bg-[var(--accent-primary)]" aria-hidden="true" />
-                  )}
                   <button
                     type="button"
                     aria-current={selected ? 'true' : undefined}
-                    aria-label={`${copy.selectSlide} ${index + 1}: ${scene.label || `${copy.slide} ${index + 1}`}`}
                     onClick={() => onSelect?.(scene, index)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'ArrowUp') {
-                        event.preventDefault();
-                        selectAdjacent(index, 'up');
-                      } else if (event.key === 'ArrowDown') {
-                        event.preventDefault();
-                        selectAdjacent(index, 'down');
-                      }
-                    }}
-                    className="focus-ring block min-h-11 w-full rounded-xl p-2 ps-3 text-start"
+                    ref={(element) => { sceneButtons.current[index] = element; }}
+                    onKeyDown={(event) => handleSceneKeyDown(event, index)}
+                    className="focus-ring block min-h-11 w-full rounded-xl p-2 text-start"
                   >
+                    <span className="sr-only">{copy.selectSlide} {formatNumber(index + 1)}</span>
                     <div
-                      className="relative aspect-video overflow-hidden rounded-lg bg-[var(--card-fallback)] bg-contain bg-center bg-no-repeat"
-                      style={scene.thumbnailUrl ? { backgroundImage: `url(${scene.thumbnailUrl})` } : undefined}
+                      aria-hidden="true"
+                      className="relative aspect-video overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--card-fallback)]"
                     >
-                      {!scene.thumbnailUrl && (
-                        <span className="flex h-full items-center justify-center text-xl font-bold text-[var(--accent-primary)]">
-                          {index + 1}
-                        </span>
-                      )}
+                      <AuthenticatedMediaThumbnail
+                        lazy
+                        src={scene.thumbnailUrl}
+                        alt=""
+                        className="h-full w-full object-contain"
+                        fallback={(
+                          <span className="flex h-full flex-col items-center justify-center gap-1 text-[0.68rem] text-[var(--text-secondary)]">
+                            <ImageOff size={16} />
+                            {t('studio.noThumbnail')}
+                          </span>
+                        )}
+                      />
                       <span className="absolute start-1 top-1 rounded bg-black/70 px-1.5 py-0.5 text-[0.62rem] font-bold text-white">
-                        {index + 1}
+                        {formatNumber(index + 1)}
                       </span>
                     </div>
                     <div className="mt-2 flex items-start justify-between gap-2">
-                      <span className="line-clamp-1 text-xs font-semibold text-[var(--text-primary)]">
-                        {scene.label || `${copy.slide} ${index + 1}`}
-                      </span>
-                      <span className={`shrink-0 text-[0.62rem] font-semibold ${sceneStatusTone(scene.status)}`}>
-                        {scene.status || 'draft'}
-                      </span>
+                      <bdi title={scene.title || scene.label} className="min-w-0 break-words text-xs font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere] line-clamp-2">
+                        {scene.title || scene.label || `${copy.slide} ${formatNumber(index + 1)}`}
+                      </bdi>
+                      {scene.status && scene.status !== 'unchanged' && (
+                        <span className={`shrink-0 text-[0.62rem] font-semibold ${sceneStatusTone(scene.status)}`}>
+                          {scene.status}
+                        </span>
+                      )}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[0.68rem] leading-4 text-[var(--text-secondary)]">
-                      {scene.text || scene.fullText || copy.noSlides}
-                    </p>
+                    {scene.text && scene.text !== scene.title && scene.fullText?.replace(/\s+/g, ' ').trim() !== scene.title && (
+                      <p dir="auto" className="mt-1 line-clamp-1 break-words text-[0.68rem] leading-4 text-[var(--text-secondary)]">
+                        {scene.text}
+                      </p>
+                    )}
                   </button>
-                  <div className="motion-studio-status absolute end-2 top-2 flex gap-1 opacity-100 xl:opacity-0 xl:group-hover:opacity-100 xl:group-focus-within:opacity-100">
+                  <div className="motion-studio-status flex justify-end gap-1 px-2 pb-2 xl:absolute xl:end-2 xl:top-2 xl:p-0 xl:opacity-0 xl:group-hover:opacity-100 xl:group-focus-within:opacity-100">
                     <IconActionButton
                       label={copy.moveUp}
                       disabled={actionDisabled || !canMoveUp}
@@ -407,18 +448,7 @@ export function StudioRenderStatus({ copy: providedCopy = null, renderStatus, pr
         : ready
           ? copy.renderReady
           : copy.renderDraft;
-  const hint = failed
-    ? copy.renderFailedHint
-    : active || queued
-      ? copy.renderActiveHint
-      : ready
-        ? copy.renderReadyHint
-        : copy.renderIdleHint;
   const progress = renderProgressValue(renderStatus, state);
-  const errorMessage = failed && typeof renderStatus === 'object'
-    ? String(renderStatus.error_message || '').trim()
-    : '';
-  const stage = status ? status.replace(/_/g, ' ') : '';
 
   return (
     <TaskStatus
@@ -427,9 +457,8 @@ export function StudioRenderStatus({ copy: providedCopy = null, renderStatus, pr
       aria-label={copy.renderStatus}
       state={state}
       title={`${copy.renderStatus}: ${label}`}
-      description={errorMessage || hint}
       progress={progress}
-      stage={stage}
+      showProgressTitle={false}
       className="motion-studio-status"
     />
   );
@@ -472,7 +501,7 @@ export function StudioCompactWorkspaceSwitcher({
             >
               <span className="max-w-full whitespace-normal break-words [overflow-wrap:anywhere]">{workspace.label}</span>
               {workspace.detail && (
-                <span className="mt-0.5 max-w-full whitespace-normal break-words text-xs font-medium opacity-80 [overflow-wrap:anywhere]">
+                <span className="mt-0.5 max-w-full whitespace-normal break-words text-xs font-medium text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                   {workspace.detail}
                 </span>
               )}
@@ -748,50 +777,38 @@ export function StudioSmartGuidance({
 }
 
 export function StudioWorkflowStrip({ steps = [] }) {
+  const { t } = useI18n();
   return (
     <section
-      aria-label="Studio workflow"
+      aria-label={t('ux5.production')}
       data-testid="studio-workflow-strip"
-      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)] p-2.5 shadow-token-xs sm:p-3"
+      className="space-y-2 rounded-card border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 shadow-token-xs"
     >
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="min-w-0">
-          <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-primary)]">
-            <Sparkles size={13} />
-            <span>AI-assisted studio flow</span>
-          </p>
-          <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            Write, choose avatar, preview, render, publish, and share from one workspace.
-          </p>
-        </div>
-        <ol className="rail-scroll flex min-w-0 gap-2 overflow-x-auto pb-1 lg:justify-end lg:pb-0" aria-label="Production steps">
-          {steps.map((step, index) => {
-            const tone = workflowStepTone(step.status);
-            const complete = step.status === 'complete';
-            return (
-              <li key={step.key || step.label} className="flex shrink-0 items-center gap-2">
-                <div
-                  className={`motion-studio-status min-w-28 rounded-lg border px-3 py-2 ${tone.shell}`}
-                  aria-current={step.status === 'active' ? 'step' : undefined}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full text-[0.65rem] font-bold ${tone.dot}`}>
-                      {complete ? <CheckCircle2 size={12} /> : index + 1}
-                    </span>
-                    <span className="text-sm font-semibold leading-tight">{step.label}</span>
-                  </span>
-                  {step.detail && (
-                    <span className="mt-1 block max-w-36 truncate text-xs opacity-85">{step.detail}</span>
-                  )}
-                </div>
-                {index < steps.length - 1 && (
-                  <ArrowRight size={14} className="shrink-0 text-[var(--text-secondary)] rtl:rotate-180" aria-hidden="true" />
-                )}
-              </li>
-            );
-          })}
-        </ol>
-      </div>
+      <h2 className="flex items-center gap-2 text-sm font-bold">
+        <Clapperboard size={17} className="text-[var(--accent-primary)]" aria-hidden="true" />
+        {t('ux5.production')}
+      </h2>
+      <ol className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+        {steps.map(step => {
+          const tone = workflowStepTone(step.status);
+          const Icon = { complete: Check, active: Clock3, blocked: AlertTriangle }[step.status] || Circle;
+          return (
+            <li
+              key={step.key}
+              className={`motion-studio-status flex min-w-0 items-start gap-1.5 rounded-control border p-2 ${tone.shell}`}
+              aria-current={step.status === 'active' ? 'step' : undefined}
+            >
+              <span className={`grid size-5 shrink-0 place-items-center rounded-full ${tone.dot}`} aria-hidden="true">
+                <Icon size={12} />
+              </span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                <span className="block text-xs font-bold">{step.label}</span>
+                <span className="mt-0.5 block text-xs leading-snug">{step.detail}</span>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }
@@ -809,6 +826,8 @@ export function StudioCreatorHeader({
   renderStatus = null,
   projectStatus = '',
   showNextAction = true,
+  showRenderStatus = true,
+  actions = null,
 }) {
   const documentCopy = useStudioWorkspaceCopy();
   const copy = providedCopy || documentCopy;
@@ -826,22 +845,24 @@ export function StudioCreatorHeader({
     <section
       data-testid="studio-creator-header"
       aria-labelledby="studio-creator-header-title"
-      className="motion-studio-panel rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)] px-4 py-4 shadow-token-xs sm:px-5"
+      className="feature-wash motion-studio-panel rounded-card border border-[var(--border-subtle)] px-3 py-3 sm:px-4"
     >
-      <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)] xl:items-start">
+      <div className="grid min-w-0 gap-2 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center sm:gap-4">
         <div className="min-w-0">
-          <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-primary)]">
-            <Sparkles size={13} />
-            <span>{copy.creatorEyebrow}</span>
-          </p>
+          {showNextAction && (
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-primary)]">
+              <Sparkles size={13} />
+              <span>{copy.creatorEyebrow}</span>
+            </p>
+          )}
           <h2
             id="studio-creator-header-title"
-            className="mt-2 break-words text-2xl font-bold leading-tight text-[var(--text-primary)] sm:text-3xl"
+            className="font-[var(--font-display)] text-xl font-extrabold leading-tight [overflow-wrap:anywhere] sm:text-2xl"
           >
-            {title || copy.creatorUntitledLesson}
+            <bdi>{title || copy.creatorUntitledLesson}</bdi>
           </h2>
           {description && (
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--text-secondary)]">
+            <p className="mt-1 hidden max-w-3xl text-sm leading-5 text-[var(--text-secondary)] sm:block">
               {description}
             </p>
           )}
@@ -849,7 +870,7 @@ export function StudioCreatorHeader({
           {visibleMetadata.length > 0 && (
             <dl
               aria-label={copy.creatorMetadataLabel}
-              className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[var(--text-secondary)]"
+              className="mt-2 hidden flex-wrap items-center gap-x-3 gap-y-2 text-xs sm:flex text-[var(--text-secondary)]"
             >
               {visibleMetadata.map((item, index) => (
                 <div
@@ -864,9 +885,9 @@ export function StudioCreatorHeader({
           )}
         </div>
 
-        <div className="min-w-0 space-y-3 xl:text-end">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 lg:justify-end">
           {visibleChips.length > 0 && (
-            <div className="flex flex-wrap gap-2 xl:justify-end" aria-label={copy.creatorSummaryLabel}>
+            <div role="group" className="flex flex-wrap gap-1.5 sm:justify-end" aria-label={copy.creatorSummaryLabel}>
               {visibleChips.map((chip) => (
                 <Badge
                   key={chip.key || chip.label}
@@ -880,7 +901,8 @@ export function StudioCreatorHeader({
               ))}
             </div>
           )}
-          <StudioRenderStatus copy={copy} renderStatus={renderStatus} projectStatus={projectStatus} />
+          {showRenderStatus && <StudioRenderStatus copy={copy} renderStatus={renderStatus} projectStatus={projectStatus} />}
+          {actions && <div className="flex min-w-0 flex-wrap items-center gap-2">{actions}</div>}
         </div>
       </div>
 
@@ -931,53 +953,60 @@ export function StudioCreatorHeader({
   );
 }
 
-export function StudioInspectorHeading({ projectTitle = '', ...props }) {
-  return (
-    <StudioInspectorContextHeading projectTitle={projectTitle} {...props} />
-  );
-}
-
-export function StudioInspectorContextHeading({
+export function StudioInspectorHeading({
   projectTitle = '',
   sceneLabel = '',
   sectionLabel = '',
   attentionCount = 0,
 }) {
   const copy = studioWorkspaceCopy(useDocumentLocale());
-  const attentionValue = Number(attentionCount) > 0
-    ? `${copy.inspectorAttentionLabel}: ${attentionCount}`
-    : copy.inspectorNoAttention;
   const contextItems = [
     sceneLabel ? { key: 'scene', label: copy.inspectorSceneLabel, value: sceneLabel } : null,
     sectionLabel ? { key: 'section', label: copy.inspectorSectionLabel, value: sectionLabel } : null,
-    { key: 'attention', label: copy.inspectorAttentionLabel, value: attentionValue },
+    Number(attentionCount) > 0
+      ? { key: 'attention', label: copy.inspectorAttentionLabel, value: `${copy.inspectorAttentionLabel}: ${attentionCount}` }
+      : null,
   ].filter(Boolean);
 
   return (
     <div data-testid="studio-inspector-heading" className="min-w-0">
       <h2 className="text-base font-bold text-[var(--text-primary)]">{copy.inspector}</h2>
-      <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-        {projectTitle || copy.inspectorHint}
-      </p>
-      <dl
-        aria-label={copy.inspectorContextLabel}
-        className="mt-3 flex min-w-0 flex-wrap items-center gap-2 text-xs"
-      >
-        {contextItems.map((item) => (
-          <div
-            key={item.key}
-            className={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 ${
-              item.key === 'attention' && Number(attentionCount) > 0
-                ? 'border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
-                : 'border-[var(--border-subtle)] bg-[var(--surface-container-low)] text-[var(--text-secondary)]'
-            }`}
-          >
-            <dt className="sr-only">{item.label}</dt>
-            <dd className="max-w-[12rem] truncate font-medium">{item.value}</dd>
-          </div>
-        ))}
-      </dl>
+      {projectTitle && <p dir="auto" className="mt-0.5 text-xs text-[var(--text-secondary)]">{projectTitle}</p>}
+      {contextItems.length > 0 && (
+        <dl
+          aria-label={copy.inspectorContextLabel}
+          className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5 text-xs"
+        >
+          {contextItems.map((item) => (
+            <div
+              key={item.key}
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1 ${
+                item.key === 'attention'
+                  ? 'border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-container-low)] text-[var(--text-secondary)]'
+              }`}
+            >
+              <dt className="sr-only">{item.label}</dt>
+              <dd className="max-w-[12rem] truncate font-medium">{item.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
     </div>
+  );
+}
+
+export function StudioDetailDisclosure({ label, children, className = '' }) {
+  return (
+    <details className={`group min-w-0 rounded-control border border-[var(--border-subtle)] ${className}`}>
+      <summary className="focus-ring flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-control px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+        {label}
+        <ChevronDown size={15} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div className="space-y-2 border-t border-[var(--border-subtle)] px-3 py-2">
+        {children}
+      </div>
+    </details>
   );
 }
 
@@ -991,6 +1020,7 @@ export function StudioSaveStatus({
   hasChanges = false,
   lastSavedAt = '',
   error = '',
+  message = '',
 }) {
   const copy = studioWorkspaceCopy(useDocumentLocale());
   const Icon = error ? AlertTriangle : saving ? LoaderCircle : hasChanges ? Clock3 : CheckCircle2;
@@ -1001,29 +1031,25 @@ export function StudioSaveStatus({
       ? copy.saving
       : hasChanges
         ? copy.unsavedChanges
-        : copy.saved;
-  const detail = lastSavedAt
-    ? `${copy.lastSaved}: ${lastSavedAt}`
-    : hasChanges
-      ? copy.neverSaved
-      : copy.upToDate;
+        : message || copy.saved;
 
   return (
     <div
       aria-live="polite"
       data-state={state}
-      className={`motion-studio-status flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
+      className={`motion-studio-status flex min-w-0 items-center gap-1.5 rounded-control py-1 text-xs ${
         error
-          ? 'border-[color:var(--status-danger-fg)] bg-[color:var(--status-danger-bg)] text-[color:var(--status-danger-fg)]'
+          ? 'bg-[color:var(--status-danger-bg)] px-2 text-[color:var(--status-danger-fg)]'
           : hasChanges || saving
-            ? 'border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
-            : 'border-[color:var(--status-success-fg)] bg-[color:var(--status-success-bg)] text-[color:var(--status-success-fg)]'
+            ? 'bg-[color:var(--status-warning-bg)] px-2 text-[color:var(--status-warning-fg)]'
+            : 'text-[var(--text-secondary)]'
       }`}
     >
-      <Icon size={15} className={saving ? 'shrink-0 animate-spin' : 'shrink-0'} />
-      <div className="min-w-0">
-        <p className="font-semibold">{label}</p>
-        <p className="break-words opacity-85 [overflow-wrap:anywhere]">{detail}</p>
+      <Icon size={15} aria-hidden="true" className={saving ? 'shrink-0 animate-spin' : 'shrink-0'} />
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+        <p dir="auto" className="break-words font-semibold [overflow-wrap:anywhere]">{label}</p>
+        {!error && !saving && hasChanges && message && <p dir="auto" className="[overflow-wrap:anywhere]">{message}</p>}
+        {!error && !message && !saving && !hasChanges && lastSavedAt && <p>{copy.lastSaved} · {lastSavedAt}</p>}
       </div>
     </div>
   );
@@ -1241,7 +1267,7 @@ export function StudioInspectorSection({
 
 export function StudioToolbarGroup({ label, children }) {
   return (
-    <div className="motion-studio-status flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)] p-1" aria-label={label}>
+    <div role="group" className="motion-studio-status flex min-w-0 flex-wrap items-center gap-1.5" aria-label={label}>
       {children}
     </div>
   );

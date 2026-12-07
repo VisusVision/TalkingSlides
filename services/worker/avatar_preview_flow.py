@@ -420,6 +420,7 @@ def _prepare_preview_audio(
     output_mp3: Path,
     output_wav: Path,
     timeout_seconds: float | None = None,
+    voice_provider: str = "",
 ) -> dict[str, Any]:
     from scripts.tts_client import synthesize_text_with_metadata
 
@@ -431,6 +432,7 @@ def _prepare_preview_audio(
                 str(output_mp3),
                 mode="service",
                 lang=(language or "auto"),
+                tts_settings={"provider_preference": "xtts_v2"} if voice_provider == "xtts_v2" else None,
             )
         )
 
@@ -788,6 +790,7 @@ def render_avatar_preview_canonical(task: Any, *, teacher_id: int, job_id: int |
             audio_info = _prepare_preview_audio(
                 voice_id=str(getattr(voice_profile, "voice_id", "") or ""),
                 language=str(getattr(voice_profile, "language", "") or "auto"),
+                voice_provider=str(getattr(voice_profile, "provider", "") or ""),
                 preview_script=preview_script,
                 output_mp3=source_mp3,
                 output_wav=audio_wav,

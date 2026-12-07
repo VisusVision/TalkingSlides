@@ -4,6 +4,27 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 // import logoWhite from '../../styles/images/white.svg';
 
 const THEME_STORAGE_KEY = 'visus-theme-mode';
+const ACCENT_STORAGE_KEY = 'visus-accent-color';
+const REDUCED_MOTION_KEY = 'visus-reduced-motion';
+
+export const ACCENT_OPTIONS = ['violet', 'indigo', 'teal', 'emerald', 'rose', 'amber'];
+
+function readPreference(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writePreference(key, value) {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    // Preferences still apply for this session when browser storage is unavailable.
+  }
+}
 
 const ThemeContext = createContext(null);
 
@@ -18,7 +39,7 @@ function getInitialMode() {
   if (typeof window === 'undefined') {
     return 'system';
   }
-  const storedMode = window.localStorage.getItem(THEME_STORAGE_KEY);
+  const storedMode = readPreference(THEME_STORAGE_KEY);
   if (storedMode === 'light' || storedMode === 'dark' || storedMode === 'system') {
     return storedMode;
   }
@@ -93,6 +114,11 @@ function updateThemeFavicons(resolvedTheme) {
 export function ThemeProvider({ children }) {
   const [mode, setMode] = useState(getInitialMode);
   const [systemTheme, setSystemTheme] = useState(getSystemTheme);
+  const [accent, setAccent] = useState(() => {
+    const stored = readPreference(ACCENT_STORAGE_KEY);
+    return ACCENT_OPTIONS.includes(stored) ? stored : ACCENT_OPTIONS[0];
+  });
+  const [reducedMotion, setReducedMotion] = useState(() => readPreference(REDUCED_MOTION_KEY) === 'true');
 
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -111,21 +137,33 @@ export function ThemeProvider({ children }) {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
     updateThemeFavicons(resolvedTheme);
 
-    if (mode === 'system') {
-      window.localStorage.removeItem(THEME_STORAGE_KEY);
-      return;
-    }
+  }, [resolvedTheme]);
 
-    window.localStorage.setItem(THEME_STORAGE_KEY, mode);
-  }, [mode, resolvedTheme]);
+  useEffect(() => {
+    writePreference(THEME_STORAGE_KEY, mode === 'system' ? null : mode);
+  }, [mode]);
+
+  useEffect(() => {
+    document.documentElement.dataset.accent = accent;
+    writePreference(ACCENT_STORAGE_KEY, accent);
+  }, [accent]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('reduced-motion', reducedMotion);
+    writePreference(REDUCED_MOTION_KEY, String(reducedMotion));
+  }, [reducedMotion]);
 
   const value = useMemo(
     () => ({
       mode,
       setMode,
       resolvedTheme,
+      accent,
+      setAccent,
+      reducedMotion,
+      setReducedMotion,
     }),
-    [mode, resolvedTheme],
+    [mode, resolvedTheme, accent, reducedMotion],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

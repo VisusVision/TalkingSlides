@@ -126,8 +126,8 @@ test('logout revokes Library access', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Your Learning Hub', exact: true })).toBeVisible();
   await expect(page.getByText('Logout Smoke Library Lesson', { exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Open account menu', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Sign Out', exact: true }).click();
+  await page.getByRole('button', { name: /account menu/i }).click();
+  await page.getByRole('button', { name: 'Sign Out', exact: true }).click();
 
   await expect(page).toHaveURL((url) => url.pathname === '/');
   await expect.poll(async () => page.evaluate(() => localStorage.getItem('auth_token'))).toBeNull();

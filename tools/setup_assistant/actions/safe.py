@@ -5,7 +5,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..repository import validate_repository
+from ..repository import plain_path, validate_repository
 
 
 @dataclass(frozen=True)
@@ -45,8 +45,8 @@ class SafeActionExecutor:
             return ActionExecution(action_id, False, False, f"Confirmation required: {preview}")
         repository = repository.resolve()
         if action_id == "config.create_env":
-            source = repository / "infra" / ".env.example"
-            target = repository / "infra" / ".env"
+            source = plain_path(repository / "infra" / ".env.example")
+            target = plain_path(repository / "infra" / ".env")
             if target.exists():
                 return ActionExecution(action_id, True, False, "infra/.env already exists; nothing was changed.")
             if not source.is_file():
@@ -55,7 +55,7 @@ class SafeActionExecutor:
                 shutil.copyfileobj(source_file, target_file)
             return ActionExecution(action_id, True, True, "Created infra/.env from the template without overwriting.")
         if action_id == "config.create_storage":
-            target = repository / "storage_local"
+            target = plain_path(repository / "storage_local")
             existed = target.exists()
             target.mkdir(parents=True, exist_ok=True)
             return ActionExecution(

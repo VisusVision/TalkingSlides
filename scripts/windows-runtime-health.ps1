@@ -223,7 +223,7 @@ function Get-ResultStatus {
 
 function Get-CoreHealthStatus {
     $requiredHttpNames = @("API health", "API readiness", "capabilities")
-    $requiredServiceNames = @("docker command", "docker compose ps", "api", "postgres", "redis", "minio")
+    $requiredServiceNames = @("docker command", "docker compose ps", "api", "postgres", "redis")
     if (-not $NoFrontend) {
         $requiredHttpNames += "frontend"
         $requiredServiceNames += "frontend"
@@ -427,8 +427,7 @@ if ($dockerCommandAvailable) {
 $expectedServices = @(
     @{ name = "api"; required = $true },
     @{ name = "postgres"; required = $true },
-    @{ name = "redis"; required = $true },
-    @{ name = "minio"; required = $true }
+    @{ name = "redis"; required = $true }
 )
 if (-not $NoFrontend) {
     $expectedServices += @{ name = "frontend"; required = $true }

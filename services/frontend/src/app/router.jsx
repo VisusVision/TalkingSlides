@@ -17,11 +17,13 @@ const Help = lazy(() => import('../pages/Help'));
 const Analytics = lazy(() => import('../pages/Analytics'));
 const Avatar = lazy(() => import('../pages/Avatar'));
 const ModerationDashboard = lazy(() => import('../pages/ModerationDashboard'));
+const VisualRenderReview = lazy(() => import('../pages/VisualRenderReview'));
 const Settings = lazy(() => import('../pages/Settings'));
 
 export default function AppRouter({
   user,
   searchQuery,
+  onSearchQueryChange,
   onLoginRequest,
   onUserRefresh,
 }) {
@@ -44,7 +46,7 @@ export default function AppRouter({
             </ProtectedRoute>
           )}
         />
-        <Route path="/browse" element={<Browse searchQuery={searchQuery} user={user} onLoginRequest={onLoginRequest} />} />
+        <Route path="/browse" element={<Browse searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} user={user} onLoginRequest={onLoginRequest} />} />
         <Route
           path="/channel/:userId"
           element={(
@@ -102,7 +104,7 @@ export default function AppRouter({
           path="/library"
           element={(
             <ProtectedRoute user={user} onLoginRequest={onLoginRequest}>
-              <Library user={user} searchQuery={searchQuery} onLoginRequest={onLoginRequest} />
+              <Library user={user} searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} onLoginRequest={onLoginRequest} />
             </ProtectedRoute>
           )}
         />
@@ -110,7 +112,7 @@ export default function AppRouter({
           path="/my-lessons"
           element={(
             <ProtectedRoute user={user} onLoginRequest={onLoginRequest}>
-              <Library user={user} searchQuery={searchQuery} onLoginRequest={onLoginRequest} />
+              <Library user={user} searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} onLoginRequest={onLoginRequest} />
             </ProtectedRoute>
           )}
         />
@@ -128,6 +130,11 @@ export default function AppRouter({
           )}
         />
         <Route path="/settings" element={<Settings user={user} onUserRefresh={onUserRefresh} />} />
+        <Route path="/moderation/projects/:projectId/visual-review/:reviewId" element={(
+          <ProtectedRoute user={user} onLoginRequest={onLoginRequest}>
+            <VisualRenderReview />
+          </ProtectedRoute>
+        )} />
         <Route path="/help" element={<Help />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

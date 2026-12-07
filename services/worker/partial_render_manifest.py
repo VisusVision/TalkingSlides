@@ -678,6 +678,15 @@ def build_partial_render_manifest(
             "artifacts": artifacts,
             "invalidation_reasons": [],
         }
+        candidate_id = _first_present(result.get("designer_candidate_id"), slide.get("designer_candidate_id"))
+        reviewed_hash = _first_present(result.get("reviewed_image_sha256"), slide.get("reviewed_image_sha256"))
+        if reviewed_hash:
+            page_manifest["reviewed_image_sha256"] = reviewed_hash
+        if candidate_id:
+            page_manifest["designer_candidate_id"] = candidate_id
+            page_manifest["background_hash"] = stable_hash({
+                "background": background, "designer_candidate_id": candidate_id, "reviewed_image_sha256": reviewed_hash,
+            })
         pages[page_key] = page_manifest
         sequence_items.append(
             {

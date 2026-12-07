@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, CheckCheck, Search } from 'lucide-react';
+import { Bell, CheckCheck, Play } from 'lucide-react';
 import {
   fetchNotificationUnreadCount,
   fetchNotifications,
@@ -16,8 +16,11 @@ import {
 } from '../../utils/notifications';
 import NotificationTypeIcon from './NotificationTypeIcon';
 import ProfileMenu from './ProfileMenu';
+import TopNavigation from './TopNavigation';
+import HeaderSearch from './HeaderSearch';
+import useHeaderDisclosure from './useHeaderDisclosure';
+import { useI18n } from '../../i18n/I18nProvider';
 
-const SEARCH_HIDDEN_PATHS = new Set(['/help', '/settings', '/avatar', '/analytics', '/notifications']);
 const NOTIFICATION_DROPDOWN_LIMIT = 5;
 
 export default function Header({
@@ -30,10 +33,13 @@ export default function Header({
 }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const showSearch = !SEARCH_HIDDEN_PATHS.has(location.pathname);
+  const { t } = useI18n();
   const isAuthenticated = Boolean(user) && !authLoading;
-  const notificationRef = useRef(null);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const {
+    open: notificationsOpen, setOpen: setNotificationsOpen, scopeRef: notificationRef,
+    triggerRef, onKeyDown, onBlur,
+  } = useHeaderDisclosure();
+  const notificationsId = useId();
   const [notifications, setNotifications] = useState([]);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationsError, setNotificationsError] = useState('');
@@ -90,7 +96,7 @@ export default function Header({
         if (!cancelled) setNotifications(notificationResults(data));
       })
       .catch((error) => {
-        if (!cancelled) setNotificationsError(error?.message || 'Failed to load notifications');
+        if (!cancelled) setNotificationsError(error?.message || t('notifications.loadError'));
       })
       .finally(() => {
         if (!cancelled) setNotificationsLoading(false);
@@ -104,17 +110,6 @@ export default function Header({
   useEffect(() => {
     setNotificationsOpen(false);
   }, [location.pathname, location.search]);
-
-  useEffect(() => {
-    if (!notificationsOpen) return undefined;
-    const handlePointerDown = (event) => {
-      if (notificationRef.current && !notificationRef.current.contains(event.target)) {
-        setNotificationsOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [notificationsOpen]);
 
   const handleNotificationClick = async (notification) => {
     const wasUnread = !notification.is_read;
@@ -130,7 +125,7 @@ export default function Header({
         notifyNotificationsChanged();
       }
     } catch (error) {
-      setNotificationsError(error?.message || 'Failed to update notification');
+      setNotificationsError(error?.message || t('notifications.updateOneError'));
       return;
     }
 
@@ -154,184 +149,174 @@ export default function Header({
       ));
       notifyNotificationsChanged();
     } catch (error) {
-      setNotificationsError(error?.message || 'Failed to update notifications');
+      setNotificationsError(error?.message || t('notifications.updateError'));
     } finally {
       setMarkAllLoading(false);
     }
   };
 
   return (
-    <>
-      <header className="fixed top-0 z-50 w-full overflow-visible">
-        <div className="relative flex h-16 w-full items-center border-b border-[color:var(--glass-stroke)] bg-[color:var(--glass-overlay)] px-3 backdrop-blur-3xl sm:px-5">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            <Link
-              to="/"
-              className="focus-ring inline-flex shrink-0 items-center"
-              aria-label="VISUS VidLab home"
-            >
-              <span className="font-['Manrope'] text-[1.3rem] font-extrabold tracking-[-0.045em] text-[var(--text-primary)] sm:text-[1.45rem]">
-                VISUS VidLab
-              </span>
-            </Link>
-
-            {showSearch && (
-              <label className="focus-ring hidden h-10 min-w-0 flex-1 items-center gap-2 rounded-full border border-[color:var(--border-subtle)] bg-[var(--surface-container-low)] px-3 md:flex md:max-w-2xl">
-                <Search size={16} className="text-[var(--outline)]" />
-                <input
-                  value={searchQuery}
-                  onChange={(event) => onSearchQueryChange(event.target.value)}
-                  type="search"
-                  placeholder="Search lessons, teachers, and topics"
-                  className="h-full w-full border-0 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--outline)] focus:outline-none"
-                  aria-label="Global search"
-                />
-              </label>
-            )}
-          </div>
-
-          <div className="ml-auto flex items-center gap-2 sm:gap-3">
-            {isAuthenticated && (
-              <div ref={notificationRef} className="relative block">
-                <button
-                  type="button"
-                  className="focus-ring motion-interactive relative inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--outline)] hover:bg-[color:var(--hover-accent-soft)] hover:text-[var(--text-primary)] active:scale-[0.98]"
-                  aria-label="Notifications"
-                  aria-expanded={notificationsOpen}
-                  onClick={() => setNotificationsOpen((open) => !open)}
-                >
-                  <Bell size={16} />
-                  {unreadCount > 0 && (
-                    <span className="pointer-events-none absolute -right-0.5 top-0 text-[0.68rem] font-extrabold leading-none text-[var(--accent-primary)] drop-shadow-[0_1px_1px_var(--surface-container-low)]">
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
-                  )}
-                </button>
-
-                {notificationsOpen && (
-                  <div className="motion-popover-in fixed left-3 right-3 top-16 z-[60] w-auto overflow-hidden rounded-lg border border-[color:var(--border-subtle)] bg-[var(--surface-container-high)] text-[var(--text-primary)] shadow-2xl md:absolute md:left-auto md:right-0 md:top-12 md:w-[22rem]">
-                    <div className="flex items-center justify-between border-b border-[color:var(--border-subtle)] px-4 py-3">
-                      <div>
-                        <p className="text-sm font-semibold">Notifications</p>
-                        <p className="text-xs text-[var(--outline)]">{unreadCount} unread</p>
-                      </div>
-                      <button
-                        type="button"
-                        className="focus-ring motion-interactive inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[color:var(--hover-accent-soft)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-                        onClick={handleMarkAllRead}
-                        disabled={markAllLoading || unreadCount === 0}
-                      >
-                        <CheckCheck size={14} />
-                        Mark all read
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1 border-b border-[color:var(--border-subtle)] px-3 py-2">
-                      {['all', 'unread'].map((filter) => {
-                        const selected = notificationFilter === filter;
-                        return (
-                          <button
-                            key={filter}
-                            type="button"
-                            onClick={() => setNotificationFilter(filter)}
-                            className={`focus-ring motion-interactive h-8 rounded-full px-3 text-xs font-semibold capitalize ${
-                              selected
-                                ? 'bg-[color:var(--hover-accent-soft)] text-[var(--accent-primary)]'
-                                : 'text-[var(--text-secondary)] hover:bg-[color:var(--hover-accent-soft)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {filter}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="max-h-[calc(100vh-15rem)] overflow-y-auto md:max-h-[26rem]">
-                      {notificationsLoading && (
-                        <div className="px-4 py-6 text-sm text-[var(--text-secondary)]">
-                          <p className="font-semibold text-[var(--text-primary)]">Loading notifications</p>
-                          <p className="mt-1 text-xs">Checking the latest activity.</p>
-                        </div>
-                      )}
-
-                      {!notificationsLoading && notificationsError && (
-                        <div className="px-4 py-6 text-sm text-[color:var(--feedback-danger-fg)]">
-                          <p className="font-semibold">Unable to load notifications</p>
-                          <p className="mt-1 text-xs">{notificationsError}</p>
-                        </div>
-                      )}
-
-                      {!notificationsLoading && !notificationsError && notifications.length === 0 && (
-                        <div className="px-4 py-7 text-sm text-[var(--text-secondary)]">
-                          <p className="font-semibold text-[var(--text-primary)]">
-                            {notificationFilter === 'unread' ? 'No unread notifications' : 'No notifications yet'}
-                          </p>
-                          <p className="mt-1 text-xs">
-                            {notificationFilter === 'unread'
-                              ? 'Everything in this view has been read.'
-                              : 'Comments, followed publisher posts, and render updates will appear here.'}
-                          </p>
-                        </div>
-                      )}
-
-                      {!notificationsLoading && !notificationsError && notifications.map((notification) => {
-                        const unread = !notification.is_read;
-                        return (
-                          <button
-                            key={notification.id}
-                            type="button"
-                            className={`focus-ring motion-interactive block w-full border-b border-[color:var(--border-subtle)] px-4 py-3 text-left last:border-b-0 hover:bg-[color:var(--hover-accent-soft)] ${unread ? 'bg-[color:var(--surface-container-low)]' : ''}`}
-                            onClick={() => handleNotificationClick(notification)}
-                          >
-                            <div className="flex items-start gap-3">
-                              <NotificationTypeIcon eventType={notification.event_type} size="sm" />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                                  {notification.title}
-                                </p>
-                                {notification.body && (
-                                  <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">
-                                    {notification.body}
-                                  </p>
-                                )}
-                                <div className="mt-2 flex items-center gap-2 text-[0.7rem] font-medium text-[var(--outline)]">
-                                  <span>{formatNotificationTime(notification.created_at)}</span>
-                                  {notification.action_url && <span>Open</span>}
-                                </div>
-                              </div>
-                              {unread && <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--accent-primary)]" />}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="border-t border-[color:var(--border-subtle)] p-2">
-                      <Link
-                        to="/notifications"
-                        onClick={() => setNotificationsOpen(false)}
-                        className="focus-ring motion-interactive flex h-9 items-center justify-center rounded-full text-sm font-semibold text-[var(--text-primary)] hover:bg-[color:var(--hover-accent-soft)]"
-                      >
-                        View all notifications
-                      </Link>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <ProfileMenu
-              user={user}
-              authLoading={authLoading}
-              onLoginRequest={onLoginRequest}
-              onLogout={onLogout}
-            />
-          </div>
+    <header className="sticky top-0 z-50 border-b border-[var(--border-subtle)] bg-[var(--surface)] shadow-token-xs">
+      <div className="mx-auto flex min-h-[4.25rem] max-w-[1720px] items-center px-2 py-1.5 min-[360px]:gap-2 sm:px-5 lg:px-7">
+        <Link
+          to="/"
+          className="focus-ring me-auto inline-flex min-w-0 items-center gap-1.5 rounded-control sm:gap-2 min-[1184px]:me-0"
+        >
+          <span className="grid size-8 shrink-0 place-items-center rounded-[0.7rem] bg-[image:var(--accent-gradient)] text-[var(--accent-inverse)] shadow-token-xs sm:size-9" aria-hidden="true">
+            <Play size={16} fill="currentColor" />
+          </span>
+          <span dir="ltr" className="min-w-0 text-left leading-none [overflow-wrap:anywhere]">
+            <span className="block font-[var(--font-display)] text-[0.86rem] font-extrabold tracking-tight text-[var(--text-primary)] sm:text-lg">TalkingSlides</span>
+            <span className="mt-0.5 hidden text-[0.68rem] text-[var(--text-secondary)] min-[360px]:block">VISUS VidLab</span>
+          </span>
+        </Link>
+        <div className="min-w-0 min-[1184px]:flex-1">
+          <TopNavigation user={isAuthenticated ? user : null} />
         </div>
-      </header>
 
-      {/* Spacer */}
-      <div className="h-16 w-full" />
-    </>
+        <div className="flex min-w-0 shrink-0 items-center sm:gap-1">
+          <HeaderSearch searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} />
+          {isAuthenticated && (
+            <div ref={notificationRef} onKeyDown={onKeyDown} onBlur={onBlur} className="block sm:relative">
+              <button
+                type="button"
+                ref={triggerRef}
+                className="header-icon relative"
+                aria-label={unreadCount > 0
+                  ? t('notifications.unreadButton', { count: unreadCount > 99 ? '99+' : unreadCount })
+                  : t('notifications.title')}
+                aria-expanded={notificationsOpen}
+                aria-controls={notificationsOpen ? notificationsId : undefined}
+                onClick={() => setNotificationsOpen((open) => !open)}
+              >
+                <Bell size={18} aria-hidden="true" />
+                {unreadCount > 0 && (
+                  <span aria-hidden="true" className="pointer-events-none absolute -right-0.5 top-0 text-[0.68rem] font-extrabold leading-none text-[var(--accent-primary)] drop-shadow-[0_1px_1px_var(--surface-container-low)]">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {notificationsOpen && (
+                <div id={notificationsId} className="motion-popover-in absolute inset-x-2 top-full z-[60] mt-3 overflow-hidden rounded-card border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-token-lg sm:inset-x-auto sm:end-0 sm:w-[22rem]">
+                  <div className="flex items-center justify-between border-b border-[color:var(--border-subtle)] px-4 py-3">
+                    <div>
+                      <p className="text-sm font-semibold">{t('notifications.title')}</p>
+                      <p className="text-xs text-[var(--outline)]">{t('notifications.unread', { count: unreadCount })}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="focus-ring motion-interactive inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[color:var(--hover-accent-soft)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={handleMarkAllRead}
+                      disabled={markAllLoading || unreadCount === 0}
+                    >
+                      <CheckCheck size={14} />
+                      {t('notifications.markAllRead')}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1 border-b border-[color:var(--border-subtle)] px-3 py-2">
+                    {['all', 'unread'].map((filter) => {
+                      const selected = notificationFilter === filter;
+                      return (
+                        <button
+                          key={filter}
+                          type="button"
+                          onClick={() => setNotificationFilter(filter)}
+                          className={`focus-ring motion-interactive h-8 rounded-full px-3 text-xs font-semibold capitalize ${
+                            selected
+                              ? 'bg-[color:var(--hover-accent-soft)] text-[var(--accent-primary)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[color:var(--hover-accent-soft)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {filter === 'unread' ? t('notifications.unreadFilter') : t('notifications.all')}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="max-h-[calc(100vh-15rem)] overflow-y-auto md:max-h-[26rem]">
+                    {notificationsLoading && (
+                      <div className="px-4 py-6 text-sm text-[var(--text-secondary)]">
+                        <p className="font-semibold text-[var(--text-primary)]">{t('notifications.loadingTitle')}</p>
+                        <p className="mt-1 text-xs">{t('notifications.loadingBody')}</p>
+                      </div>
+                    )}
+
+                    {!notificationsLoading && notificationsError && (
+                      <div className="px-4 py-6 text-sm text-[color:var(--feedback-danger-fg)]">
+                        <p className="font-semibold">{t('notifications.loadErrorTitle')}</p>
+                        <p className="mt-1 text-xs">{notificationsError}</p>
+                      </div>
+                    )}
+
+                    {!notificationsLoading && !notificationsError && notifications.length === 0 && (
+                      <div className="px-4 py-7 text-sm text-[var(--text-secondary)]">
+                        <p className="font-semibold text-[var(--text-primary)]">
+                          {notificationFilter === 'unread' ? t('notifications.noneUnread') : t('notifications.none')}
+                        </p>
+                        <p className="mt-1 text-xs">
+                          {notificationFilter === 'unread'
+                            ? t('notifications.noneUnreadBody')
+                            : t('notifications.noneBody')}
+                        </p>
+                      </div>
+                    )}
+
+                    {!notificationsLoading && !notificationsError && notifications.map((notification) => {
+                      const unread = !notification.is_read;
+                      return (
+                        <button
+                          key={notification.id}
+                          type="button"
+                          className={`focus-ring motion-interactive block w-full border-b border-[color:var(--border-subtle)] px-4 py-3 text-start last:border-b-0 hover:bg-[color:var(--hover-accent-soft)] ${unread ? 'bg-[color:var(--surface-container-low)]' : ''}`}
+                          onClick={() => handleNotificationClick(notification)}
+                        >
+                          <div className="flex items-start gap-3">
+                            <NotificationTypeIcon eventType={notification.event_type} size="sm" />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                                {notification.title}
+                              </p>
+                              {notification.body && (
+                                <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--text-secondary)]">
+                                  {notification.body}
+                                </p>
+                              )}
+                              <div className="mt-2 flex items-center gap-2 text-[0.7rem] font-medium text-[var(--outline)]">
+                                <span>{formatNotificationTime(notification.created_at)}</span>
+                                {notification.action_url && <span>{t('notifications.open')}</span>}
+                              </div>
+                            </div>
+                            {unread && <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--accent-primary)]" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="border-t border-[color:var(--border-subtle)] p-2">
+                    <Link
+                      to="/notifications"
+                      onClick={() => setNotificationsOpen(false)}
+                      className="focus-ring motion-interactive flex h-9 items-center justify-center rounded-full text-sm font-semibold text-[var(--text-primary)] hover:bg-[color:var(--hover-accent-soft)]"
+                    >
+                      {t('notifications.viewAll')}
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <ProfileMenu
+            user={user}
+            authLoading={authLoading}
+            onLoginRequest={onLoginRequest}
+            onLogout={onLogout}
+          />
+        </div>
+      </div>
+    </header>
   );
 }

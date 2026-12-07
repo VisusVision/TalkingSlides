@@ -286,6 +286,7 @@ class Project(models.Model):
     avatar_updated_at = models.DateTimeField(null=True, blank=True)
     tts_settings = models.JSONField(default=default_project_tts_settings, blank=True)
     draft_data = models.JSONField(default=dict, blank=True)
+    draft_revision = models.PositiveBigIntegerField(default=0, editable=False)
     # When True the lesson is listed in the public student catalog.
     is_published = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -484,6 +485,8 @@ class Job(models.Model):
     )
     job_type = models.CharField(max_length=50, choices=JOB_TYPE_CHOICES)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending")
+    draft_revision = models.PositiveBigIntegerField(null=True, editable=False)
+    visual_review_id = models.PositiveBigIntegerField(null=True, editable=False)
     celery_task_id = models.CharField(max_length=255, blank=True)
     progress = models.PositiveSmallIntegerField(default=0)
     result_url = models.CharField(max_length=500, blank=True)

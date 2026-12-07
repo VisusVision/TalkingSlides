@@ -81,7 +81,7 @@ describe('Header notification menu motion behavior', () => {
       />,
     );
 
-    await click(host.querySelector('button[aria-label="Notifications"]'));
+    await click(host.querySelector('button[aria-label^="Notifications"]'));
     await act(async () => {});
 
     const dropdown = host.querySelector('.motion-popover-in');
@@ -90,7 +90,7 @@ describe('Header notification menu motion behavior', () => {
     expect(dropdown.querySelector('button')).toHaveClass('motion-interactive');
 
     await act(async () => {
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
 
     expect(host.querySelector('.motion-popover-in')).toBeNull();

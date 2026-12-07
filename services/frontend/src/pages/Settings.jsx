@@ -1,29 +1,37 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  Accessibility,
+  ArrowLeft,
   Bell,
-  ChevronDown,
+  ChevronRight,
+  Languages,
   Mic,
+  Monitor,
   MonitorPlay,
-  MoonStar,
+  Palette,
   Play,
   Save,
   Sparkles,
   Square,
-  Sun,
+  ShieldCheck,
   Trash2,
   Upload,
   UserCircle2,
 } from 'lucide-react';
 import Button from '../components/ui/Button';
 import PublicProfileEditor from '../components/profile/PublicProfileEditor';
+import LanguageSelector from '../components/ui/LanguageSelector';
 import ModalShell from '../components/ui/ModalShell';
+import { useAvatarPreviewUrl } from '../components/avatar/useAvatarPreviewUrl';
 import SurfaceCard from '../components/ui/SurfaceCard';
-import { PageContainer, PageHeader } from '../components/ui/PageLayout';
+import { PageContainer } from '../components/ui/PageLayout';
 import { useTheme } from '../components/ui/ThemeProvider';
+import AppearancePreferences from './AppearancePreferences';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { usePageLoading } from '../components/ui/PageLoading';
 import { toast } from '../components/ui/Toast';
+import { useI18n } from '../i18n/I18nProvider';
 import {
-  API_BASE_URL,
   deleteAvatarPreview,
   fetchAvatarPreviewStatus,
   fetchAvatarProfile,
@@ -40,12 +48,6 @@ import {
 import { canAccessStudio } from '../lib/auth';
 import { featureEnabled, featureStatusLabel, useCapabilities } from '../lib/capabilities';
 import {
-  clearRouteSessionState,
-  onRouteReset,
-  readRouteSessionState,
-  writeRouteSessionState,
-} from '../utils/routeSession';
-import {
   SOCIAL_LINK_FIELDS,
   normalizedPublicProfilePayload,
   profileFieldErrorsFromApi,
@@ -61,9 +63,7 @@ import {
   setAutoplayNextEnabled,
 } from '../utils/playbackPreferences';
 
-const REDUCED_MOTION_KEY = 'visus-reduced-motion';
 const NOTIFICATION_PREFS_KEY = 'visus-notification-preferences';
-const API_ORIGIN = API_BASE_URL.replace(/\/api\/v1\/?$/, '');
 
 const DEFAULT_NOTIFICATION_PREFERENCES = {
   commentsOnLessons: true,
@@ -71,19 +71,16 @@ const DEFAULT_NOTIFICATION_PREFERENCES = {
   followedPublisherLessons: true,
 };
 
-const THEME_OPTIONS = [
-  {
-    id: 'light',
-    title: 'Light',
-    caption: 'Bright surfaces for reading and review.',
-    icon: Sun,
-  },
-  {
-    id: 'dark',
-    title: 'Dark',
-    caption: 'Low-glare surfaces for focus sessions.',
-    icon: MoonStar,
-  },
+const SETTINGS_CATEGORIES = [
+  { id: 'public-profile', label: 'ux5.profile', title: 'settings.publicProfileTitle', caption: 'settings.publicProfileCaption', Icon: UserCircle2 },
+  { id: 'system-features', label: 'ux5.workspace', title: 'settings.systemFeaturesTitle', caption: 'settings.systemFeaturesCaption', Icon: Monitor },
+  { id: 'language', label: 'common.language', title: 'settings.languageTitle', caption: 'settings.languageCaption', Icon: Languages },
+  { id: 'theme', label: 'ux5.appearance', Icon: Palette },
+  { id: 'playback', label: 'ux5.playback', caption: 'settings.playbackCaption', Icon: MonitorPlay },
+  { id: 'notifications', label: 'notifications.title', title: 'settings.notificationsTitle', caption: 'settings.notificationsCaption', Icon: Bell },
+  { id: 'local-data', label: 'ux5.privacy', title: 'settings.browserDataTitle', caption: 'settings.browserDataCaption', Icon: ShieldCheck },
+  { id: 'accessibility', label: 'ux5.accessibility', Icon: Accessibility },
+  { id: 'avatar', label: 'avatar.sectionTitle', Icon: Sparkles },
 ];
 
 const DEFAULT_AVATAR_SETTINGS = {
@@ -249,27 +246,6 @@ function voiceRecordingErrorMessage(error, phase, diagnostics = {}) {
   return 'Unable to start microphone recording. Check browser permissions and try again.';
 }
 
-function toAbsoluteMediaUrl(value) {
-  const raw = String(value || '').trim();
-  if (!raw) return '';
-  if (/^https?:\/\//i.test(raw)) return raw;
-  return `${API_ORIGIN}${raw.startsWith('/') ? raw : `/${raw}`}`;
-}
-
-function resolvePreviewVideoUrl(payload) {
-  if (!payload) return '';
-  const profile = payload.profile || {};
-  const summary = payload.avatar_summary || {};
-
-  const candidate =
-    profile.avatar_preview_video ||
-    profile.avatar_last_preview_path ||
-    summary.last_preview_path ||
-    '';
-
-  return toAbsoluteMediaUrl(candidate);
-}
-
 function profileDraftFromUser(user) {
   const profile = user?.profile || {};
   return {
@@ -376,6 +352,7 @@ function AvatarActionCard({ title, caption, icon: Icon, onClick }) {
 }
 
 function AvatarSetupChecklist({ items }) {
+  const { t } = useI18n();
   return (
     <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
       {items.map((item) => (
@@ -389,7 +366,7 @@ function AvatarSetupChecklist({ items }) {
         >
           <span className="font-medium">{item.label}</span>
           <span className="shrink-0 text-[0.68rem] uppercase tracking-normal">
-            {item.complete ? 'Done' : 'Pending'}
+            {item.complete ? t('common.done') : t('common.pending')}
           </span>
         </li>
       ))}
@@ -403,6 +380,7 @@ function AvatarConsentControls({
   onEnabledChange,
   disabled = false,
 }) {
+  const { t } = useI18n();
   return (
     <div className="grid gap-3 md:grid-cols-2">
       <label className="flex items-start gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-3 text-sm text-[var(--text-secondary)]">
@@ -414,9 +392,9 @@ function AvatarConsentControls({
           className="mt-1"
         />
         <span>
-          <span className="block font-semibold text-[var(--text-primary)]">Explicit avatar consent</span>
+          <span className="block font-semibold text-[var(--text-primary)]">{t('avatar.explicitConsent')}</span>
           <span className="mt-1 block text-xs leading-5">
-            I confirm I have permission to use this image and voice for avatar generation.
+            {t('avatar.explicitConsentCaption')}
           </span>
         </span>
       </label>
@@ -430,9 +408,9 @@ function AvatarConsentControls({
           className="mt-1"
         />
         <span>
-          <span className="block font-semibold text-[var(--text-primary)]">Avatar generation enabled</span>
+          <span className="block font-semibold text-[var(--text-primary)]">{t('avatar.generationEnabled')}</span>
           <span className="mt-1 block text-xs leading-5">
-            Allow preview generation after consent, portrait, and voice are ready.
+            {t('avatar.generationEnabledCaption')}
           </span>
         </span>
       </label>
@@ -440,78 +418,47 @@ function AvatarConsentControls({
   );
 }
 
-function SettingsSection({
-  sectionId,
-  eyebrow,
-  title,
-  caption,
-  icon: Icon,
-  defaultOpen = false,
-  openState,
-  onOpenStateChange,
-  className = '',
-  contentClassName = 'space-y-4',
-  children,
-}) {
-  const controlledOpen = sectionId && Object.prototype.hasOwnProperty.call(openState || {}, sectionId)
-    ? Boolean(openState[sectionId])
-    : null;
-  const [open, setOpen] = useState(controlledOpen ?? defaultOpen);
-
-  useEffect(() => {
-    setOpen(controlledOpen ?? defaultOpen);
-  }, [controlledOpen, defaultOpen]);
-
-  const handleToggle = () => {
-    const nextOpen = !open;
-    setOpen(nextOpen);
-    if (sectionId && typeof onOpenStateChange === 'function') {
-      onOpenStateChange(sectionId, nextOpen);
-    }
-  };
-
-  return (
-    <SurfaceCard className={`space-y-4 ${className}`}>
-      <SurfaceCard.Header
-        as="button"
-        type="button"
-        onClick={handleToggle}
-        className="focus-ring flex w-full items-start justify-between gap-3 rounded-2xl text-left"
-        aria-expanded={open}
-      >
-        <span className="min-w-0">
-          <span className="inline-flex items-center gap-2">
-            {Icon ? <Icon size={16} className="text-[var(--accent-primary)]" /> : null}
-            <span className="label-sm">{eyebrow}</span>
-          </span>
-          <SurfaceCard.Title as="span" className="mt-2 block">{title}</SurfaceCard.Title>
-          {caption ? (
-            <SurfaceCard.Description as="span" className="mt-1 block">{caption}</SurfaceCard.Description>
-          ) : null}
-        </span>
-        <ChevronDown size={18} className={`mt-1 shrink-0 text-[var(--text-secondary)] transition ${open ? 'rotate-180' : ''}`} />
-      </SurfaceCard.Header>
-
-      {open ? <SurfaceCard.Body className={contentClassName}>{children}</SurfaceCard.Body> : null}
-    </SurfaceCard>
-  );
-}
-
 export default function Settings({ user, onUserRefresh }) {
-  const { resolvedTheme, setMode } = useTheme();
+  const { t } = useI18n();
+  const { reducedMotion, setReducedMotion } = useTheme();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const detailsId = useId();
   const { capabilities } = useCapabilities();
-  const storedSettingsState = useMemo(() => readRouteSessionState('settings', user), [user]);
   const avatarFeatureEnabled = featureEnabled(capabilities, 'avatar');
   const teacherMode = canAccessStudio(user);
-  const [settingsOpenSections, setSettingsOpenSections] = useState(
-    () => (storedSettingsState.openSections && typeof storedSettingsState.openSections === 'object'
-      ? storedSettingsState.openSections
-      : {}),
-  );
+  const categories = SETTINGS_CATEGORIES.filter(({ id }) => {
+    if (id === 'public-profile') return Boolean(user);
+    if (id === 'avatar') return teacherMode && avatarFeatureEnabled;
+    return true;
+  });
+  const selectedCategory = categories.find(({ id }) => id === searchParams.get('section'));
+  const category = selectedCategory || categories.find(({ id }) => id === (user ? 'public-profile' : 'language'));
+  const selectedId = selectedCategory?.id ?? null;
+  const fromSettingsList = Boolean(location.state?.fromSettingsList);
+  const categoryNavRef = useRef(null);
+  const detailTitleRef = useRef(null);
+  const previousSelectedId = useRef();
+
+  useEffect(() => {
+    const previous = previousSelectedId.current;
+    previousSelectedId.current = selectedId;
+    if (previous === undefined || previous === selectedId || !window.matchMedia('(max-width: 767px)').matches) return;
+    if (selectedId) {
+      detailTitleRef.current?.focus();
+    } else if (previous) {
+      categoryNavRef.current?.querySelector(`[data-settings-category="${previous}"]`)?.focus();
+    }
+  }, [selectedId]);
+
+  function returnToSettings(event) {
+    if (!fromSettingsList || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(-1);
+  }
+
   const [autoplayNextEnabled, setAutoplayNextEnabledState] = useState(isAutoplayNextEnabled);
-  const [reducedMotion, setReducedMotion] = useState(
-    () => window.localStorage.getItem(REDUCED_MOTION_KEY) === 'true',
-  );
   const [profileDraft, setProfileDraft] = useState(() => profileDraftFromUser(user));
   const [profileLoading, setProfileLoading] = useState(() => Boolean(user?.id));
   const [profileSaving, setProfileSaving] = useState(false);
@@ -541,7 +488,7 @@ export default function Settings({ user, onUserRefresh }) {
   const [teacherMessage, setTeacherMessage] = useState('');
   const [previewJobId, setPreviewJobId] = useState('');
   const [previewStatusLabel, setPreviewStatusLabel] = useState('idle');
-  const [previewVideoUrl, setPreviewVideoUrl] = useState('');
+  const previewVideoUrl = useAvatarPreviewUrl(avatarFeatureEnabled ? user?.id : null, avatarProfilePayload);
   const [localDataMessage, setLocalDataMessage] = useState('');
   const [notificationPreferences, setNotificationPreferences] = useState(readNotificationPreferences);
   const [avatarModal, setAvatarModal] = useState('');
@@ -551,65 +498,6 @@ export default function Settings({ user, onUserRefresh }) {
   const voiceRecordingTimerRef = useRef(null);
   const voiceRecordingStartedAtRef = useRef(0);
   const recordedVoiceAudioRef = useRef(null);
-
-  useEffect(() => {
-    setSettingsOpenSections(
-      storedSettingsState.openSections && typeof storedSettingsState.openSections === 'object'
-        ? storedSettingsState.openSections
-        : {},
-    );
-  }, [storedSettingsState]);
-
-  const updateSettingsSectionOpen = useCallback((sectionId, open) => {
-    setSettingsOpenSections((current) => ({
-      ...current,
-      [sectionId]: Boolean(open),
-    }));
-  }, []);
-
-  useEffect(() => {
-    writeRouteSessionState('settings', user, {
-      openSections: settingsOpenSections,
-      scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
-    });
-  }, [settingsOpenSections, user]);
-
-  useEffect(() => onRouteReset('settings', () => {
-    clearRouteSessionState('settings', user);
-    setSettingsOpenSections({});
-    setProfileEditorOpen(false);
-    setAvatarModal('');
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }), [user]);
-
-  useEffect(() => {
-    if (!storedSettingsState.scrollY) return undefined;
-    const restoreId = window.requestAnimationFrame(() => {
-      window.scrollTo({ top: Number(storedSettingsState.scrollY) || 0, behavior: 'auto' });
-    });
-    return () => window.cancelAnimationFrame(restoreId);
-  }, [storedSettingsState.scrollY]);
-
-  useEffect(() => {
-    const persistScroll = () => {
-      writeRouteSessionState('settings', user, {
-        openSections: settingsOpenSections,
-        scrollY: window.scrollY,
-      });
-    };
-    window.addEventListener('pagehide', persistScroll);
-    window.addEventListener('beforeunload', persistScroll);
-    return () => {
-      persistScroll();
-      window.removeEventListener('pagehide', persistScroll);
-      window.removeEventListener('beforeunload', persistScroll);
-    };
-  }, [settingsOpenSections, user]);
-
-  useEffect(() => {
-    window.localStorage.setItem(REDUCED_MOTION_KEY, String(reducedMotion));
-    document.documentElement.classList.toggle('reduced-motion', reducedMotion);
-  }, [reducedMotion]);
 
   useEffect(() => {
     setAutoplayNextEnabled(autoplayNextEnabled);
@@ -710,7 +598,6 @@ export default function Settings({ user, onUserRefresh }) {
     return () => URL.revokeObjectURL(objectUrl);
   }, [imageFile, videoFile]);
 
-  const activeTheme = resolvedTheme === 'dark' ? 'dark' : 'light';
   usePageLoading(profileLoading, 'settings-profile');
   const publicDisplayName = useMemo(
     () => displayNameFromDraft(profileDraft, user),
@@ -755,11 +642,11 @@ export default function Settings({ user, onUserRefresh }) {
       },
       {
         label: 'Local TTS',
-        value: localTts.enabled ? 'Enabled' : localTtsStatus === 'fallback' ? 'Fallback' : 'Fallback',
+        value: localTts.enabled ? t('settings.enabled') : localTtsStatus === 'fallback' ? 'Fallback' : 'Fallback',
         enabled: Boolean(localTts.enabled),
       },
     ];
-  }, [capabilities]);
+  }, [capabilities, t]);
 
   const avatarSetupStatus = useMemo(() => {
     const normalized = normalizeAvatarSetupStatus(avatarProfilePayload || {});
@@ -793,11 +680,11 @@ export default function Settings({ user, onUserRefresh }) {
       ...normalized,
       state,
       checklist,
-      message: AVATAR_STATUS_MESSAGES[state] || normalized.message,
+      message: t(`avatar.${state === 'missing_consent' ? 'missingConsent' : state === 'missing_portrait' ? 'missingPortrait' : state === 'missing_voice' ? 'missingVoice' : state === 'needs_prepare' ? 'needsPrepare' : state}`) || AVATAR_STATUS_MESSAGES[state] || normalized.message,
       primary_action_label: state === 'failed'
-        ? 'Re-prepare avatar'
+        ? t('avatar.prepareAvatar')
         : state === 'needs_prepare'
-          ? (normalized.state === 'needs_prepare' ? normalized.primary_action_label : 'Prepare avatar')
+          ? t('avatar.prepareAvatar')
           : normalized.primary_action_label,
       can_prepare: canPrepare,
       can_generate_preview: Boolean(
@@ -811,14 +698,36 @@ export default function Settings({ user, onUserRefresh }) {
     avatarProfilePayload,
     avatarSettings.avatar_consent_confirmed,
     avatarSettings.avatar_enabled,
+    t,
   ]);
-  const avatarChecklist = useMemo(() => avatarChecklistItems(avatarSetupStatus), [avatarSetupStatus]);
-  const prepareAvatarButtonLabel = avatarSetupStatus.primary_action_label || (avatarSetupStatus.state === 'failed' ? 'Re-prepare avatar' : 'Prepare avatar');
+  const avatarChecklist = useMemo(() => {
+    const labelKeys = {
+      portrait_uploaded: 'avatar.checklistPortrait',
+      voice_uploaded: 'avatar.checklistVoice',
+      consent_confirmed: 'avatar.checklistConsent',
+      avatar_generation_enabled: 'avatar.checklistEnabled',
+      avatar_prepared: 'avatar.checklistPrepared',
+    };
+    return avatarChecklistItems(avatarSetupStatus).map((item) => ({
+      ...item,
+      label: t(labelKeys[item.key] || item.label),
+    }));
+  }, [avatarSetupStatus, t]);
+  const voiceRecorderStatusLabel = useMemo(() => {
+    const statusKeys = {
+      idle: 'avatar.recorderStatuses.idle',
+      recording: 'avatar.recorderStatuses.recording',
+      recorded: 'avatar.recorderStatuses.recorded',
+      error: 'avatar.recorderStatuses.error',
+      'requesting permission': 'avatar.recorderStatuses.requestingPermission',
+    };
+    return t(statusKeys[voiceRecorderStatus] || 'avatar.recorderStatuses.idle');
+  }, [t, voiceRecorderStatus]);
+  const prepareAvatarButtonLabel = avatarSetupStatus.primary_action_label || t('avatar.prepareAvatar');
 
   const loadAvatarProfile = useCallback(async () => {
     if (!avatarFeatureEnabled || !teacherMode || !user?.id) {
       setAvatarProfilePayload(null);
-      setPreviewVideoUrl('');
       setPreviewJobId('');
       setPreviewStatusLabel('idle');
       return;
@@ -827,7 +736,6 @@ export default function Settings({ user, onUserRefresh }) {
     try {
       const payload = await fetchAvatarProfile(user.id);
       setAvatarProfilePayload(payload);
-      setPreviewVideoUrl(resolvePreviewVideoUrl(payload));
 
       const profile = payload?.profile || {};
       setAvatarSettings((previous) => ({
@@ -874,16 +782,7 @@ export default function Settings({ user, onUserRefresh }) {
           }));
         }
 
-        const previewPath =
-          statusPayload.preview_rel_path ||
-          statusPayload.preview_path ||
-          statusPayload.video_rel_path ||
-          '';
-        if (previewPath) {
-          setPreviewVideoUrl(toAbsoluteMediaUrl(previewPath));
-        }
-
-        if (['ready', 'done', 'failed', 'error', 'deleted'].includes(nextStatus)) {
+        if (['ready', 'warning', 'done', 'failed', 'error', 'deleted'].includes(nextStatus)) {
           window.clearInterval(interval);
           setPreviewJobId('');
           loadAvatarProfile();
@@ -917,7 +816,6 @@ export default function Settings({ user, onUserRefresh }) {
     setMediaPreviewUrl('');
     setMediaPreviewType('');
     setPreviewJobId('');
-    setPreviewVideoUrl('');
   }, [avatarFeatureEnabled]);
 
   const clearVoiceRecordingTimer = useCallback(() => {
@@ -970,7 +868,7 @@ export default function Settings({ user, onUserRefresh }) {
       }
     }
     noteKeys.forEach((key) => window.localStorage.removeItem(key));
-    setLocalDataMessage(noteKeys.length ? 'Local notes cleared for this browser.' : 'No local notes were stored in this browser.');
+    setLocalDataMessage(noteKeys.length ? t('settings.localNotesCleared') : t('settings.noLocalNotes'));
   };
 
   const handleAvatarConsentChange = (checked) => {
@@ -995,7 +893,7 @@ export default function Settings({ user, onUserRefresh }) {
       await action();
       setTeacherMessage(successMessage);
     } catch (error) {
-      setTeacherMessage(error.message || 'Action failed.');
+      setTeacherMessage(error.message || t('common.error'));
     } finally {
       setTeacherBusy(false);
     }
@@ -1244,13 +1142,13 @@ export default function Settings({ user, onUserRefresh }) {
     await runTeacherAction(async () => {
       await uploadVoiceSample(user.id, voiceFile);
       await loadAvatarProfile();
-    }, 'Voice sample uploaded.');
+    }, t('avatar.voiceSampleUploaded'));
   };
 
   const handleUploadVisualSample = async () => {
     if (!avatarFeatureEnabled || !user?.id || (!imageFile && !videoFile)) return;
     if (!avatarSettings.avatar_consent_confirmed) {
-      setTeacherMessage('Confirm avatar consent before uploading a portrait.');
+      setTeacherMessage(t('avatar.confirmBeforePortrait'));
       return;
     }
 
@@ -1262,7 +1160,7 @@ export default function Settings({ user, onUserRefresh }) {
       }
       await loadAvatarProfile();
       await refreshSessionUser();
-    }, 'Avatar source sample uploaded.');
+    }, t('avatar.sourceSampleUploaded'));
   };
 
   const handleSaveTeacherDefaults = async () => {
@@ -1272,13 +1170,13 @@ export default function Settings({ user, onUserRefresh }) {
       await updateAvatarProfile(user.id, avatarSettings);
       await loadAvatarProfile();
       await refreshSessionUser();
-    }, 'Avatar settings saved.');
+    }, t('avatar.settingsSaved'));
   };
 
   const handlePrepareAvatar = async () => {
     if (!avatarFeatureEnabled || !user?.id) return;
     if (!avatarSetupStatus.can_prepare) {
-      setTeacherMessage(avatarSetupStatus.message || 'Complete avatar setup before preparing.');
+      setTeacherMessage(avatarSetupStatus.message || t('avatar.needsPrepare'));
       return;
     }
 
@@ -1290,13 +1188,13 @@ export default function Settings({ user, onUserRefresh }) {
         force_reprocess: avatarSetupStatus.needs_prepare || avatarSetupStatus.state === 'failed',
       });
       await loadAvatarProfile();
-    }, 'Avatar prep completed.');
+    }, t('avatar.prepCompleted'));
   };
 
   const handleGeneratePreview = async () => {
     if (!avatarFeatureEnabled || !user?.id) return;
     if (!avatarSetupStatus.can_generate_preview) {
-      setTeacherMessage(avatarSetupStatus.message || 'Prepare avatar before generating a preview.');
+      setTeacherMessage(avatarSetupStatus.message || t('avatar.needsPrepare'));
       return;
     }
 
@@ -1304,7 +1202,7 @@ export default function Settings({ user, onUserRefresh }) {
       const queued = await regenerateAvatarPreview(user.id);
       setPreviewJobId(String(queued?.job_id || ''));
       setPreviewStatusLabel('queued');
-    }, 'Avatar preview queued.');
+    }, t('avatar.previewQueued'));
   };
 
   const handleDeletePreview = async () => {
@@ -1312,10 +1210,9 @@ export default function Settings({ user, onUserRefresh }) {
 
     await runTeacherAction(async () => {
       await deleteAvatarPreview(user.id);
-      setPreviewVideoUrl('');
       setPreviewStatusLabel('deleted');
       await loadAvatarProfile();
-    }, 'Avatar preview removed.');
+    }, t('avatar.previewRemoved'));
   };
 
   const closeAvatarModal = () => {
@@ -1323,335 +1220,314 @@ export default function Settings({ user, onUserRefresh }) {
   };
 
   return (
-    <PageContainer width="wide" gap="sm">
-      <PageHeader
-        eyebrow="Settings"
-        title="Workspace preferences"
-        description="Manage account details, public profile text, playback accessibility, and deployment feature visibility."
-      />
+    <PageContainer width="full" gap="sm" motion="enter">
+      <h1 className={selectedCategory ? 'headline-md sr-only md:not-sr-only' : 'headline-md'}>
+        {t('settings.title')}
+      </h1>
 
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
-        <SettingsSection
-          sectionId="theme"
-          openState={settingsOpenSections}
-          onOpenStateChange={updateSettingsSectionOpen}
-          eyebrow="Account/Profile"
-          title="Theme mode"
-          caption="Theme choice is stored locally and applied across the workspace."
-          icon={activeTheme === 'dark' ? MoonStar : Sun}
+      <div className="grid min-w-0 items-start gap-4 md:grid-cols-[clamp(12rem,19vw,17rem)_minmax(0,1fr)] lg:gap-6">
+        <nav
+          aria-label={t('ux5.settingsCategories')}
+          ref={categoryNavRef}
+          className={`min-w-0 rounded-card border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 shadow-token-xs ${selectedCategory ? 'hidden md:block' : ''}`}
         >
-          <div className="inline-flex rounded-full bg-[var(--surface-container-high)] p-1">
-            {THEME_OPTIONS.map((option) => {
-              const Icon = option.icon;
-              const selected = activeTheme === option.id;
-
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setMode(option.id)}
-                  className={`focus-ring inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium transition ${
-                    selected
-                      ? 'bg-[color:var(--hover-accent-soft)] text-[var(--accent-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
+          <ul className="space-y-1">
+            {categories.map(({ id, label, Icon }) => (
+              <li key={id}>
+                <Link
+                  to={`/settings?section=${id}`}
+                  replace={Boolean(selectedCategory)}
+                  state={{ fromSettingsList: !selectedCategory || fromSettingsList }}
+                  data-settings-category={id}
+                  aria-current={selectedId === id ? 'page' : undefined}
+                  data-active={category.id === id ? 'true' : undefined}
+                  className="focus-ring motion-interactive flex min-h-14 w-full min-w-0 items-center gap-3 rounded-control px-3 py-2 text-start text-sm font-semibold text-[var(--text-secondary)] hover:bg-[var(--hover-surface)] md:data-[active=true]:bg-[var(--hover-accent-soft)] md:data-[active=true]:text-[var(--accent-primary)]"
                 >
-                  <Icon size={15} />
-                  <span>{option.title}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="space-y-2 text-sm text-[var(--text-secondary)]">
-            {THEME_OPTIONS.map((option) => (
-              <p key={option.id}>
-                <span className="font-semibold text-[var(--text-primary)]">{option.title}:</span> {option.caption}
-              </p>
+                  <span className="grid size-9 shrink-0 place-items-center rounded-control bg-[var(--surface-container-low)] text-[var(--accent-primary)]" aria-hidden="true">
+                    <Icon size={19} />
+                  </span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{t(label)}</span>
+                  <ChevronRight size={16} className="shrink-0 rtl:rotate-180 md:hidden" aria-hidden="true" />
+                </Link>
+              </li>
             ))}
-          </div>
-        </SettingsSection>
+          </ul>
+        </nav>
 
-        <SettingsSection
-          sectionId="public-profile"
-          openState={settingsOpenSections}
-          onOpenStateChange={updateSettingsSectionOpen}
-          eyebrow="Publisher/Public Profile"
-          title="Public profile"
-          caption="Customize the public channel page shown to visitors."
-          icon={UserCircle2}
-          className="md:col-span-2 2xl:col-span-1"
+        <SurfaceCard
+          id={detailsId}
+          aria-labelledby={`${detailsId}-title`}
+          data-settings-section={category.id}
+          elevated
+          padding="sm"
+          className={`min-w-0 ${selectedCategory ? '' : 'hidden md:block'}`}
         >
-          <div className="space-y-3">
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-container-high)] p-3">
-              <div
-                className="min-h-24 rounded-xl bg-[var(--surface-container-highest)] bg-cover bg-center"
-                style={profileDraft.banner_url ? {
-                  backgroundImage: `linear-gradient(90deg, rgba(0,0,0,0.42), rgba(0,0,0,0.12)), url(${profileDraft.banner_url})`,
-                } : undefined}
-              />
-              <div className="-mt-8 flex flex-col gap-3 px-2 sm:flex-row sm:items-end sm:justify-between">
-                <div className="flex min-w-0 items-end gap-3">
-                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border-4 border-[var(--surface-container-high)] bg-[var(--surface-container-highest)]">
-                    {profileDraft.logo_url ? (
-                      <img src={profileDraft.logo_url} alt="" className="h-full w-full rounded-full object-cover" />
-                    ) : (
-                      <UserCircle2 size={34} className="text-[var(--text-secondary)]" />
+          {selectedCategory && (
+            <Link
+              to="/settings"
+              replace
+              onClick={returnToSettings}
+              data-settings-back
+              className="focus-ring motion-interactive mb-2 inline-flex min-h-11 items-center gap-2 rounded-control px-2 text-sm font-semibold text-[var(--accent-primary)] hover:bg-[var(--hover-accent-soft)] md:hidden"
+            >
+              <ArrowLeft size={17} className="rtl:rotate-180" aria-hidden="true" />
+              {t('ux6.backToSettings')}
+            </Link>
+          )}
+          <div key={category.id} className="motion-fade space-y-5 sm:space-y-6">
+            <header className="feature-wash flex min-w-0 items-start gap-3 rounded-control border border-[var(--border-subtle)] p-3.5 sm:items-center sm:gap-4 sm:p-5 lg:px-6">
+              <span className="grid size-10 shrink-0 place-items-center rounded-control bg-[var(--hover-accent-soft)] text-[var(--accent-primary)] sm:size-12" aria-hidden="true">
+                <category.Icon size={22} />
+              </span>
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <h2
+                  id={`${detailsId}-title`}
+                  ref={detailTitleRef}
+                  tabIndex={-1}
+                  className="focus-ring scroll-mt-24 rounded-sm font-[var(--font-display)] text-xl font-extrabold sm:text-2xl"
+                >
+                  {t(category.title || category.label)}
+                </h2>
+                {category.caption && <p className="mt-1 max-w-[64ch] text-sm leading-relaxed text-[var(--text-secondary)]">{t(category.caption)}</p>}
+              </div>
+            </header>
+
+            {category.id === 'language' && (
+              <div className="max-w-md">
+                <LanguageSelector />
+              </div>
+            )}
+            {category.id === 'theme' && <AppearancePreferences />}
+            {category.id === 'public-profile' && (
+            <div className="space-y-3">
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-container-high)] p-3">
+                <div
+                  className="min-h-24 rounded-xl bg-[var(--surface-container-highest)] bg-cover bg-center"
+                  style={profileDraft.banner_url ? {
+                    backgroundImage: `linear-gradient(90deg, rgba(0,0,0,0.42), rgba(0,0,0,0.12)), url(${profileDraft.banner_url})`,
+                  } : undefined}
+                />
+                <div className="-mt-8 flex flex-col gap-3 px-2 sm:flex-row sm:items-end sm:justify-between">
+                  <div className="flex min-w-0 items-end gap-3">
+                    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border-4 border-[var(--surface-container-high)] bg-[var(--surface-container-highest)]">
+                      {profileDraft.logo_url ? (
+                        <img src={profileDraft.logo_url} alt="" className="h-full w-full rounded-full object-cover" />
+                      ) : (
+                        <UserCircle2 size={34} className="text-[var(--text-secondary)]" />
+                      )}
+                    </div>
+                    <div className="min-w-0 pb-1">
+                      <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${
+                        profileDraft.is_public_profile
+                          ? 'bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
+                          : 'bg-[var(--surface-container-highest)] text-[var(--text-secondary)]'
+                      }`}>
+                        {profileDraft.is_public_profile ? t('settings.public') : t('settings.private')}
+                      </span>
+                      <p className="mt-2 truncate text-sm font-semibold text-[var(--text-primary)]">{publicDisplayName}</p>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        {profileDraft.website_url || t('settings.noWebsiteSet')}
+                      </p>
+                    </div>
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={openPublicProfileEditor}>
+                    <UserCircle2 size={15} />
+                    <span>{t('settings.editPublicProfile')}</span>
+                  </Button>
+                </div>
+              </div>
+
+              {profileMessage && (
+                <p className="rounded-xl bg-[var(--status-success-bg)] px-3 py-2 text-sm text-[var(--status-success-fg)]">{profileMessage}</p>
+              )}
+              {profileError && !profileEditorOpen && (
+                <p className="rounded-xl bg-[var(--status-danger-bg)] px-3 py-2 text-sm text-[var(--status-danger-fg)]">{profileError}</p>
+              )}
+            </div>
+            )}
+
+            {category.id === 'playback' && (
+              <label className="flex max-w-2xl items-start gap-3 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-container-low)] p-4 text-sm leading-relaxed text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={autoplayNextEnabled}
+                  onChange={(event) => setAutoplayNextEnabledState(event.target.checked)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="block font-semibold text-[var(--text-primary)]">{t('settings.continueNextTitle')}</span>
+                  <span className="mt-1 block text-xs leading-5">
+                    {t('settings.continueNextCaption')}
+                  </span>
+                </span>
+              </label>
+            )}
+
+            {category.id === 'accessibility' && (
+              <label className="flex max-w-2xl items-start gap-3 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-container-low)] p-4 text-sm leading-relaxed text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={reducedMotion}
+                  onChange={(event) => setReducedMotion(event.target.checked)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="block font-semibold text-[var(--text-primary)]">{t('settings.reducedMotionTitle')}</span>
+                  <span className="mt-1 block text-xs leading-5">
+                    {t('settings.reducedMotionCaption')}
+                  </span>
+                </span>
+              </label>
+            )}
+
+            {category.id === 'notifications' && (
+            <div className="grid items-start gap-3 xl:grid-cols-2">
+              <label className="flex max-w-2xl items-start gap-3 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-container-low)] p-4 text-sm leading-relaxed text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={notificationPreferences.commentsOnLessons}
+                  onChange={(event) => updateNotificationPreference('commentsOnLessons', event.target.checked)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="block font-semibold text-[var(--text-primary)]">{t('settings.commentsOnLessons')}</span>
+                  <span className="mt-1 block text-xs">{t('settings.commentsOnLessonsCaption')}</span>
+                </span>
+              </label>
+
+              <label className="flex max-w-2xl items-start gap-3 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-container-low)] p-4 text-sm leading-relaxed text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={notificationPreferences.renderUpdates}
+                  onChange={(event) => updateNotificationPreference('renderUpdates', event.target.checked)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="block font-semibold text-[var(--text-primary)]">{t('settings.renderUpdates')}</span>
+                  <span className="mt-1 block text-xs">{t('settings.renderUpdatesCaption')}</span>
+                </span>
+              </label>
+
+              <label className="flex max-w-2xl items-start gap-3 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-container-low)] p-4 text-sm leading-relaxed text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={notificationPreferences.followedPublisherLessons}
+                  onChange={(event) => updateNotificationPreference('followedPublisherLessons', event.target.checked)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="block font-semibold text-[var(--text-primary)]">{t('settings.followedPublisherLessons')}</span>
+                  <span className="mt-1 block text-xs">{t('settings.followedPublisherLessonsCaption')}</span>
+                </span>
+              </label>
+            </div>
+            )}
+
+            {category.id === 'local-data' && (
+              <div className="space-y-3">
+            <Button variant="secondary" onClick={clearLocalNotes}>
+              <Trash2 size={15} />
+              <span>{t('settings.clearLocalNotes')}</span>
+            </Button>
+
+            {localDataMessage && (
+              <p className="text-sm text-[var(--text-secondary)]">{localDataMessage}</p>
+            )}
+              </div>
+            )}
+
+            {category.id === 'system-features' && (
+            <div className="grid items-start gap-3 sm:grid-cols-2 2xl:grid-cols-3">
+              {systemFeatureRows.map((feature) => (
+                <div
+                  key={feature.label}
+                  className="flex items-center justify-between gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-2"
+                >
+                  <span className="text-sm font-medium text-[var(--text-primary)]">{feature.label}</span>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                    feature.enabled
+                      ? 'bg-[color:var(--status-success-bg)] text-[color:var(--status-success-fg)]'
+                      : 'bg-[color:var(--surface-muted)] text-[var(--text-secondary)]'
+                  }`}>
+                    {feature.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+            )}
+
+            {category.id === 'avatar' && (
+              <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                <AvatarActionCard
+                  title={t('avatar.voiceSample')}
+                  caption={t('avatar.voiceSampleCaption')}
+                  icon={Upload}
+                  onClick={() => setAvatarModal('voice')}
+                />
+
+                <AvatarActionCard
+                  title={t('avatar.pictureVideoSample')}
+                  caption={t('avatar.pictureVideoSampleCaption')}
+                  icon={UserCircle2}
+                  onClick={() => setAvatarModal('media')}
+                />
+
+                <AvatarActionCard
+                  title={t('avatar.preview')}
+                  caption={t('avatar.previewCaption')}
+                  icon={Sparkles}
+                  onClick={() => setAvatarModal('preview')}
+                />
+              </div>
+
+              <div className="space-y-3 rounded-2xl bg-[var(--surface-container-low)] p-4">
+                <AvatarSetupChecklist items={avatarChecklist} />
+                <AvatarConsentControls
+                  settings={avatarSettings}
+                  onConsentChange={handleAvatarConsentChange}
+                  onEnabledChange={handleAvatarEnabledChange}
+                  disabled={teacherBusy}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="min-w-0 text-sm text-[var(--text-secondary)]">
+                    {avatarSetupStatus.message}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" onClick={handleSaveTeacherDefaults} disabled={teacherBusy}>
+                      <Save size={15} />
+                      <span>{t('avatar.saveSettings')}</span>
+                    </Button>
+                    {avatarSetupStatus.can_prepare && (
+                      <Button onClick={handlePrepareAvatar} disabled={teacherBusy}>
+                        <Sparkles size={15} />
+                        <span>{prepareAvatarButtonLabel}</span>
+                      </Button>
+                    )}
+                    {avatarSetupStatus.can_generate_preview && (
+                      <Button onClick={handleGeneratePreview} disabled={teacherBusy}>
+                        <Sparkles size={15} />
+                        <span>{t('avatar.generatePreview')}</span>
+                      </Button>
                     )}
                   </div>
-                  <div className="min-w-0 pb-1">
-                    <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${
-                      profileDraft.is_public_profile
-                        ? 'bg-[var(--status-success-bg)] text-[var(--status-success-fg)]'
-                        : 'bg-[var(--surface-container-highest)] text-[var(--text-secondary)]'
-                    }`}>
-                      {profileDraft.is_public_profile ? 'Public' : 'Private'}
-                    </span>
-                    <p className="mt-2 truncate text-sm font-semibold text-[var(--text-primary)]">{publicDisplayName}</p>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      {profileDraft.website_url || 'No website set'}
-                    </p>
-                  </div>
                 </div>
-                <Button size="sm" variant="secondary" onClick={openPublicProfileEditor} disabled={!user}>
-                  <UserCircle2 size={15} />
-                  <span>Edit</span>
-                </Button>
               </div>
-            </div>
 
-            {!user && (
-              <p className="text-sm text-[var(--text-secondary)]">Sign in to edit your public profile.</p>
-            )}
-            {profileMessage && (
-              <p className="rounded-xl bg-[var(--status-success-bg)] px-3 py-2 text-sm text-[var(--status-success-fg)]">{profileMessage}</p>
-            )}
-            {profileError && !profileEditorOpen && (
-              <p className="rounded-xl bg-[var(--status-danger-bg)] px-3 py-2 text-sm text-[var(--status-danger-fg)]">{profileError}</p>
-            )}
-          </div>
-        </SettingsSection>
-
-        <SettingsSection
-          sectionId="motion"
-          openState={settingsOpenSections}
-          onOpenStateChange={updateSettingsSectionOpen}
-          eyebrow="Playback/Accessibility"
-          title="Playback & accessibility"
-          caption="Tune watch playback flow and interface motion for this browser."
-          icon={MonitorPlay}
-        >
-          <div className="space-y-3">
-            <label className="flex items-start gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-3 text-sm text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={autoplayNextEnabled}
-                onChange={(event) => setAutoplayNextEnabledState(event.target.checked)}
-                className="mt-1"
-              />
-              <span>
-                <span className="block font-semibold text-[var(--text-primary)]">Continue to next lesson</span>
-                <span className="mt-1 block text-xs leading-5">
-                  Show the countdown prompt and continue when another lesson is available.
-                </span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-3 text-sm text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={reducedMotion}
-                onChange={(event) => setReducedMotion(event.target.checked)}
-                className="mt-1"
-              />
-              <span>
-                <span className="block font-semibold text-[var(--text-primary)]">Reduce UI Motion</span>
-                <span className="mt-1 block text-xs leading-5">
-                  Reduces interface animations and UI motion. Does not affect generated avatar videos.
-                </span>
-              </span>
-            </label>
-          </div>
-        </SettingsSection>
-
-        <SettingsSection
-          sectionId="notifications"
-          openState={settingsOpenSections}
-          onOpenStateChange={updateSettingsSectionOpen}
-          eyebrow="In-App Notifications"
-          title="Notification preferences"
-          caption="Stored in this browser for the notification center."
-          icon={Bell}
-        >
-          <div className="space-y-3">
-            <label className="flex items-start gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-3 text-sm text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={notificationPreferences.commentsOnLessons}
-                onChange={(event) => updateNotificationPreference('commentsOnLessons', event.target.checked)}
-                className="mt-1"
-              />
-              <span>
-                <span className="block font-semibold text-[var(--text-primary)]">Comments on my lessons</span>
-                <span className="mt-1 block text-xs">Notify me about comments on lessons I publish.</span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-3 text-sm text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={notificationPreferences.renderUpdates}
-                onChange={(event) => updateNotificationPreference('renderUpdates', event.target.checked)}
-                className="mt-1"
-              />
-              <span>
-                <span className="block font-semibold text-[var(--text-primary)]">Render status changes</span>
-                <span className="mt-1 block text-xs">Notify me when lesson or avatar renders finish or fail.</span>
-              </span>
-            </label>
-
-            <label className="flex items-start gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-3 text-sm text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={notificationPreferences.followedPublisherLessons}
-                onChange={(event) => updateNotificationPreference('followedPublisherLessons', event.target.checked)}
-                className="mt-1"
-              />
-              <span>
-                <span className="block font-semibold text-[var(--text-primary)]">Followed publisher lessons</span>
-                <span className="mt-1 block text-xs">Notify me when publishers I follow post public lessons.</span>
-              </span>
-            </label>
-          </div>
-        </SettingsSection>
-
-        <SettingsSection
-          sectionId="local-data"
-          openState={settingsOpenSections}
-          onOpenStateChange={updateSettingsSectionOpen}
-          eyebrow="Browser Data"
-          title="Local notes"
-          caption="This removes saved watch notes from this browser only."
-          icon={Trash2}
-        >
-          <Button variant="secondary" onClick={clearLocalNotes}>
-            <Trash2 size={15} />
-            <span>Clear Local Notes</span>
-          </Button>
-
-          {localDataMessage && (
-            <p className="text-sm text-[var(--text-secondary)]">{localDataMessage}</p>
-          )}
-        </SettingsSection>
-
-        <SettingsSection
-          sectionId="system-features"
-          openState={settingsOpenSections}
-          onOpenStateChange={updateSettingsSectionOpen}
-          eyebrow="Deployment"
-          title="System features"
-          caption="Read-only capabilities reported by this deployment."
-          icon={MonitorPlay}
-        >
-          <div className="grid gap-2 sm:grid-cols-2">
-            {systemFeatureRows.map((feature) => (
-              <div
-                key={feature.label}
-                className="flex items-center justify-between gap-3 rounded-xl bg-[var(--surface-container-high)] px-3 py-2"
-              >
-                <span className="text-sm font-medium text-[var(--text-primary)]">{feature.label}</span>
-                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                  feature.enabled
-                    ? 'bg-[color:var(--status-success-bg)] text-[color:var(--status-success-fg)]'
-                    : 'bg-[color:var(--surface-muted)] text-[var(--text-secondary)]'
-                }`}>
-                  {feature.value}
-                </span>
-              </div>
-            ))}
-          </div>
-        </SettingsSection>
-
-        {teacherMode && avatarFeatureEnabled && (
-          <SettingsSection
-            sectionId="avatar"
-            openState={settingsOpenSections}
-            onOpenStateChange={updateSettingsSectionOpen}
-            eyebrow="Avatar Preferences"
-            title="Voice and avatar samples"
-            caption="Advanced avatar controls are collapsed by default and remain separate from UI motion preferences."
-            icon={Sparkles}
-            className="md:col-span-2 2xl:col-span-3"
-            contentClassName="space-y-4"
-          >
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-              <AvatarActionCard
-                title="Voice Sample"
-                caption="Upload one audio sample and preview it locally before saving."
-                icon={Upload}
-                onClick={() => setAvatarModal('voice')}
-              />
-
-              <AvatarActionCard
-                title="Picture Or Video Sample"
-                caption="Upload an image or short video source and preview before submit."
-                icon={UserCircle2}
-                onClick={() => setAvatarModal('media')}
-              />
-
-              <AvatarActionCard
-                title="Avatar Preview"
-                caption="Prepare profile, queue preview, and monitor render state."
-                icon={Sparkles}
-                onClick={() => setAvatarModal('preview')}
-              />
-            </div>
-
-            <div className="space-y-3 rounded-2xl bg-[var(--surface-container-low)] p-4">
-              <AvatarSetupChecklist items={avatarChecklist} />
-              <AvatarConsentControls
-                settings={avatarSettings}
-                onConsentChange={handleAvatarConsentChange}
-                onEnabledChange={handleAvatarEnabledChange}
-                disabled={teacherBusy}
-              />
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="min-w-0 text-sm text-[var(--text-secondary)]">
-                  {avatarSetupStatus.message}
+              {teacherMessage && (
+                <p className="rounded-xl bg-[color:color-mix(in_srgb,var(--surface-muted),transparent_6%)] px-3 py-2 text-sm text-[var(--text-secondary)]">
+                  {teacherMessage}
                 </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button variant="secondary" onClick={handleSaveTeacherDefaults} disabled={teacherBusy}>
-                    <Save size={15} />
-                    <span>Save Avatar Settings</span>
-                  </Button>
-                  {avatarSetupStatus.can_prepare && (
-                    <Button onClick={handlePrepareAvatar} disabled={teacherBusy}>
-                      <Sparkles size={15} />
-                      <span>{prepareAvatarButtonLabel}</span>
-                    </Button>
-                  )}
-                  {avatarSetupStatus.can_generate_preview && (
-                    <Button onClick={handleGeneratePreview} disabled={teacherBusy}>
-                      <Sparkles size={15} />
-                      <span>Generate Preview</span>
-                    </Button>
-                  )}
-                </div>
+              )}
               </div>
-            </div>
-
-            {teacherMessage && (
-              <p className="rounded-xl bg-[color:color-mix(in_srgb,var(--surface-muted),transparent_6%)] px-3 py-2 text-sm text-[var(--text-secondary)]">
-                {teacherMessage}
-              </p>
             )}
-          </SettingsSection>
-        )}
-      </section>
+          </div>
+        </SurfaceCard>
+      </div>
 
       <PublicProfileEditor
         open={profileEditorOpen}
-        title="Edit public profile"
+        title={t('settings.editPublicProfile')}
         titleId="settings-public-profile-editor-title"
         draft={profileEditDraft}
         displayNamePreview={profileEditorDisplayName}
@@ -1668,17 +1544,17 @@ export default function Settings({ user, onUserRefresh }) {
         saving={profileSaving}
         disabled={!user}
         saveDisabled={profileHasValidationErrors}
-        cancelLabel={profileEditorDirty ? 'Discard' : 'Cancel'}
+        cancelLabel={profileEditorDirty ? t('common.discard') : t('common.cancel')}
         canBackdropClose={!profileEditorDirty}
         formId="settings-public-profile-editor-form"
       />
 
       <ModalShell
         open={avatarFeatureEnabled && avatarModal === 'voice'}
-        eyebrow="Avatar Preferences"
-        title="Voice sample"
+        eyebrow={t('avatar.preferences')}
+        title={t('avatar.voiceModalTitle')}
         titleId="avatar-voice-modal-title"
-        closeLabel="Close voice sample"
+        closeLabel={t('avatar.closeVoiceSample')}
         onClose={closeAvatarModal}
         closeDisabled={teacherBusy || voiceRecorderStatus === 'recording'}
         canBackdropClose={!voiceFile && voiceRecorderStatus !== 'recording' && !recordedVoiceBlob}
@@ -1686,14 +1562,14 @@ export default function Settings({ user, onUserRefresh }) {
         footer={(
           <div className="flex justify-end">
             <Button variant="ghost" onClick={closeAvatarModal} disabled={teacherBusy}>
-              <span>{voiceFile || recordedVoiceBlob ? 'Discard and close' : 'Close'}</span>
+              <span>{voiceFile || recordedVoiceBlob ? t('avatar.discardAndClose') : t('common.close')}</span>
             </Button>
           </div>
         )}
       >
         <div className="space-y-4">
           <label className="block text-sm text-[var(--text-secondary)]">
-            Voice audio
+            {t('avatar.voiceAudio')}
             <input
               type="file"
               accept="audio/*"
@@ -1705,9 +1581,9 @@ export default function Settings({ user, onUserRefresh }) {
           <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-container-high)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <p className="text-sm font-semibold text-[var(--text-primary)]">Record from microphone</p>
+                <p className="text-sm font-semibold text-[var(--text-primary)]">{t('avatar.recordFromMicrophone')}</p>
                 <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                  Status: {voiceRecorderStatus}. Duration: {formatRecordingDuration(voiceRecordingDuration)}
+                  {t('avatar.recorderStatus', { status: voiceRecorderStatusLabel, duration: formatRecordingDuration(voiceRecordingDuration) })}
                 </p>
               </div>
               <Mic size={18} className="text-[var(--accent-primary)]" />
@@ -1736,12 +1612,12 @@ export default function Settings({ user, onUserRefresh }) {
                   disabled={teacherBusy || voiceRecorderStatus === 'requesting permission'}
                 >
                   <Mic size={15} />
-                  <span>{voiceRecorderStatus === 'requesting permission' ? 'Requesting...' : 'Start recording'}</span>
+                  <span>{voiceRecorderStatus === 'requesting permission' ? t('common.requesting') : t('avatar.startRecording')}</span>
                 </Button>
               ) : (
                 <Button variant="secondary" size="sm" onClick={handleStopVoiceRecording} disabled={teacherBusy}>
                   <Square size={15} />
-                  <span>Stop recording</span>
+                  <span>{t('avatar.stopRecording')}</span>
                 </Button>
               )}
 
@@ -1752,7 +1628,7 @@ export default function Settings({ user, onUserRefresh }) {
                 disabled={!recordedVoiceBlob || voiceRecorderStatus === 'recording'}
               >
                 <Play size={15} />
-                <span>Play preview</span>
+                <span>{t('avatar.playPreview')}</span>
               </Button>
 
               <Button
@@ -1762,7 +1638,7 @@ export default function Settings({ user, onUserRefresh }) {
                 disabled={!recordedVoiceBlob || voiceRecorderStatus === 'recording'}
               >
                 <Upload size={15} />
-                <span>Use recording</span>
+                <span>{t('avatar.useRecording')}</span>
               </Button>
 
               <Button
@@ -1772,7 +1648,7 @@ export default function Settings({ user, onUserRefresh }) {
                 disabled={teacherBusy || (!recordedVoiceBlob && voiceRecorderStatus !== 'recording' && voiceRecorderStatus !== 'error')}
               >
                 <Trash2 size={15} />
-                <span>Discard recording</span>
+                <span>{t('avatar.discardRecording')}</span>
               </Button>
             </div>
           </div>
@@ -1783,17 +1659,17 @@ export default function Settings({ user, onUserRefresh }) {
 
           <Button onClick={handleUploadVoice} disabled={teacherBusy || !voiceFile}>
             <Upload size={15} />
-            <span>{teacherBusy ? 'Uploading...' : 'Upload Voice Sample'}</span>
+            <span>{teacherBusy ? t('common.uploading') : t('avatar.uploadVoiceSample')}</span>
           </Button>
         </div>
       </ModalShell>
 
       <ModalShell
         open={avatarFeatureEnabled && avatarModal === 'media'}
-        eyebrow="Avatar Preferences"
-        title="Avatar image or video"
+        eyebrow={t('avatar.preferences')}
+        title={t('avatar.mediaModalTitle')}
         titleId="avatar-media-modal-title"
-        closeLabel="Close avatar image or video upload"
+        closeLabel={t('avatar.closeMediaModal')}
         onClose={closeAvatarModal}
         closeDisabled={teacherBusy}
         canBackdropClose={!imageFile && !videoFile}
@@ -1801,7 +1677,7 @@ export default function Settings({ user, onUserRefresh }) {
         footer={(
           <div className="flex justify-end">
             <Button variant="ghost" onClick={closeAvatarModal} disabled={teacherBusy}>
-              <span>{imageFile || videoFile ? 'Discard and close' : 'Close'}</span>
+              <span>{imageFile || videoFile ? t('avatar.discardAndClose') : t('common.close')}</span>
             </Button>
           </div>
         )}
@@ -1809,7 +1685,7 @@ export default function Settings({ user, onUserRefresh }) {
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-sm text-[var(--text-secondary)]">
-              Portrait image
+              {t('avatar.portraitImage')}
               <input
                 type="file"
                 accept="image/*"
@@ -1819,7 +1695,7 @@ export default function Settings({ user, onUserRefresh }) {
             </label>
 
             <label className="block text-sm text-[var(--text-secondary)]">
-              Portrait video
+              {t('avatar.portraitVideo')}
               <input
                 type="file"
                 accept="video/*"
@@ -1838,14 +1714,14 @@ export default function Settings({ user, onUserRefresh }) {
 
           {!avatarSettings.avatar_consent_confirmed && (
             <p className="rounded-xl bg-[var(--status-warning-bg)] px-3 py-2 text-sm text-[var(--status-warning-fg)]">
-              Confirm avatar consent before uploading a portrait.
+              {t('avatar.confirmBeforePortrait')}
             </p>
           )}
 
           {mediaPreviewUrl && mediaPreviewType === 'image' && (
             <img
               src={mediaPreviewUrl}
-              alt="Uploaded avatar sample"
+              alt={t('avatar.uploadedAvatarSampleAlt')}
               className="max-h-56 w-full rounded-2xl object-cover token-surface"
             />
           )}
@@ -1860,24 +1736,24 @@ export default function Settings({ user, onUserRefresh }) {
 
           <Button onClick={handleUploadVisualSample} disabled={teacherBusy || !avatarSettings.avatar_consent_confirmed || (!imageFile && !videoFile)}>
             <Upload size={15} />
-            <span>{teacherBusy ? 'Uploading...' : 'Upload Visual Sample'}</span>
+            <span>{teacherBusy ? t('common.uploading') : t('avatar.uploadVisualSample')}</span>
           </Button>
         </div>
       </ModalShell>
 
       <ModalShell
         open={avatarFeatureEnabled && avatarModal === 'preview'}
-        eyebrow="Avatar Preferences"
-        title="Avatar preview"
+        eyebrow={t('avatar.preferences')}
+        title={t('avatar.previewModalTitle')}
         titleId="avatar-preview-modal-title"
-        closeLabel="Close avatar preview"
+        closeLabel={t('avatar.closePreview')}
         onClose={closeAvatarModal}
         closeDisabled={teacherBusy}
         maxWidthClass="max-w-2xl"
         footer={(
           <div className="flex justify-end">
             <Button variant="ghost" onClick={closeAvatarModal} disabled={teacherBusy}>
-              <span>Close</span>
+              <span>{t('common.close')}</span>
             </Button>
           </div>
         )}
@@ -1893,28 +1769,28 @@ export default function Settings({ user, onUserRefresh }) {
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-sm text-[var(--text-secondary)]">
-              Motion preset
+              {t('avatar.motionPreset')}
               <select
                 value={avatarSettings.avatar_motion_preset}
                 onChange={(event) => setAvatarSettings((prev) => ({ ...prev, avatar_motion_preset: event.target.value }))}
                 className="focus-ring mt-1 h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-sm text-[var(--text-primary)]"
               >
-                <option value="natural">Natural</option>
-                <option value="expressive">Expressive</option>
-                <option value="calm">Calm</option>
+                <option value="natural">{t('avatar.natural')}</option>
+                <option value="expressive">{t('avatar.expressive')}</option>
+                <option value="calm">{t('avatar.calm')}</option>
               </select>
             </label>
 
             <label className="block text-sm text-[var(--text-secondary)]">
-              Quality preset
+              {t('avatar.qualityPreset')}
               <select
                 value={avatarSettings.avatar_quality_preset}
                 onChange={(event) => setAvatarSettings((prev) => ({ ...prev, avatar_quality_preset: event.target.value }))}
                 className="focus-ring mt-1 h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-sm text-[var(--text-primary)]"
               >
-                <option value="high">High</option>
-                <option value="balanced">Balanced</option>
-                <option value="fast">Fast</option>
+                <option value="high">{t('avatar.high')}</option>
+                <option value="balanced">{t('avatar.balanced')}</option>
+                <option value="fast">{t('avatar.fast')}</option>
               </select>
             </label>
           </div>
@@ -1976,13 +1852,13 @@ export default function Settings({ user, onUserRefresh }) {
                 }));
               }}
             />
-            <span>Allow composite fallback for preview preparation</span>
+            <span>{t('avatar.compositeFallback')}</span>
           </label>
 
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={handleSaveTeacherDefaults} disabled={teacherBusy}>
               <Save size={15} />
-              <span>Save Avatar Settings</span>
+              <span>{t('avatar.saveSettings')}</span>
             </Button>
             {avatarSetupStatus.state !== 'ready' && (
               <Button onClick={handlePrepareAvatar} disabled={teacherBusy || !avatarSetupStatus.can_prepare}>
@@ -1992,17 +1868,17 @@ export default function Settings({ user, onUserRefresh }) {
             )}
             <Button onClick={handleGeneratePreview} disabled={teacherBusy || !avatarSetupStatus.can_generate_preview}>
               <Sparkles size={15} />
-              <span>Generate Preview</span>
+              <span>{t('avatar.generatePreview')}</span>
             </Button>
             <Button variant="ghost" onClick={handleDeletePreview} disabled={teacherBusy}>
               <Trash2 size={15} />
-              <span>Delete Preview</span>
+              <span>{t('avatar.deletePreview')}</span>
             </Button>
           </div>
 
           <div className="rounded-xl bg-[var(--surface-container-high)] px-3 py-2 text-sm text-[var(--text-secondary)]">
             <p>
-              Preview status: <span className="font-medium text-[var(--text-primary)]">{previewStatusLabel}</span>
+              {t('avatar.previewStatus')} <span className="font-medium text-[var(--text-primary)]">{previewStatusLabel}</span>
             </p>
             <p className="mt-1 text-xs">{avatarSetupStatus.message}</p>
           </div>

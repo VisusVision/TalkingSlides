@@ -159,8 +159,8 @@ test('authenticated Settings renders mocked avatar status and voice modal', asyn
 
   await page.goto('/settings');
 
-  await expect(page.getByRole('heading', { name: 'Workspace preferences' })).toBeVisible();
-  const avatarPreferencesToggle = page.getByRole('button', { name: /Voice and avatar samples/ });
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  const avatarPreferencesToggle = page.getByRole('link', { name: /Voice and avatar samples/ });
   await expect(avatarPreferencesToggle).toBeVisible();
   await avatarPreferencesToggle.click();
 
@@ -209,7 +209,7 @@ test.describe('microphone voice sample recording', () => {
     });
 
     await page.goto('/settings');
-    await page.getByRole('button', { name: /Voice and avatar samples/ }).click();
+    await page.getByRole('link', { name: /Voice and avatar samples/ }).click();
     await page.getByRole('button', { name: /Voice Sample/ }).click();
 
     await expect(page.getByText('Record from microphone')).toBeVisible();

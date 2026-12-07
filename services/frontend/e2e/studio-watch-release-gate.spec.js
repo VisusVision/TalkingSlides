@@ -105,6 +105,7 @@ async function mockAuthenticatedReleaseGateApi(page) {
     ],
     unreadCount: 0,
   });
+  await page.route('**/api/v1/me/profile/**', (route) => route.fulfill(jsonResponse(AUTH_USER.profile)));
 
   await page.route(/\/api\/v1\/projects\/(?:\?.*)?$/, async (route) => {
     if (route.request().method() === 'POST') {
@@ -218,6 +219,13 @@ test('authenticated Studio to Watch release gate surfaces core flow', async ({ p
   await page.getByTestId('studio-first-run-onboarding').getByRole('button', { name: /Upload source/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(page.getByRole('dialog')).toContainText('Create A New Lesson Draft');
+  const uploadDialog = page.getByRole('dialog');
+  await uploadDialog.getByLabel('Lesson title').fill('Unsubmitted title');
+  await page.keyboard.press('Escape');
+  await expect(uploadDialog.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  await uploadDialog.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(uploadDialog.getByLabel('Lesson title')).toHaveValue('Unsubmitted title');
+  await uploadDialog.getByRole('button', { name: 'Reset', exact: true }).click();
   await page.getByRole('button', { name: 'Close create lesson' }).click();
   await expect(page.getByRole('dialog')).toBeHidden();
   await page.getByTestId('studio-first-run-onboarding').getByRole('button', { name: /Start writing/ }).click();
@@ -229,6 +237,7 @@ test('authenticated Studio to Watch release gate surfaces core flow', async ({ p
   await expect(page.getByRole('heading', { name: 'New lesson draft' })).toBeVisible();
   await expect(page.getByTestId('studio-creator-header')).not.toContainText('Next best action');
   await expect(page.getByTestId('studio-workflow-strip')).toBeVisible();
+  await page.locator('summary').filter({ hasText: 'Project readiness' }).click();
   await expect(page.getByTestId('studio-smart-guidance')).toBeVisible();
   await expect(page.getByTestId('studio-smart-guidance').getByText('Recommended action')).toBeVisible();
   await expect(page.getByTestId('studio-creator-header').locator('button')).toHaveCount(0);
@@ -240,7 +249,20 @@ test('authenticated Studio to Watch release gate surfaces core flow', async ({ p
   await expect(page.getByTestId('studio-render-status')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Inspector' })).toBeVisible();
 
-  await page.evaluate(() => document.documentElement.setAttribute('lang', 'tr-TR'));
+  const selectLanguage = async (locale) => {
+    const editorLabels = { en: 'Studio Editor', tr: 'Stüdyo düzenleyicisi', ar: 'محرر الاستوديو' };
+    await page.goto('/settings?section=language');
+    await page.getByRole('main').getByRole('combobox').selectOption(locale);
+    await expect(page.locator('html')).toHaveAttribute('lang', locale);
+    const navigation = page.getByRole('banner').getByRole('navigation');
+    const studioLink = navigation.locator('a[href="/studio"]');
+    if (!(await studioLink.isVisible())) await navigation.getByRole('button').click();
+    await studioLink.click();
+    await page.getByRole('button', { name: editorLabels[locale], exact: true }).click();
+  };
+
+  await selectLanguage('tr');
+  await page.locator('summary').filter({ hasText: 'Proje hazirligi' }).click();
   await expect(page.getByTestId('studio-first-run-onboarding')).toContainText('Buradan başlayın');
   await expect(page.getByTestId('studio-first-run-onboarding')).not.toContainText('Start here');
   await expect(page.getByTestId('studio-creator-header')).toBeVisible();
@@ -255,10 +277,8 @@ test('authenticated Studio to Watch release gate surfaces core flow', async ({ p
   await expect(page.getByText(/Render durumu:/).first()).toBeVisible();
   await expect(page.getByTestId('studio-creator-header')).not.toContainText('Next best action');
 
-  await page.evaluate(() => {
-    document.documentElement.setAttribute('lang', 'ar');
-    document.documentElement.setAttribute('dir', 'rtl');
-  });
+  await selectLanguage('ar');
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
   await expect(page.getByTestId('studio-first-run-onboarding')).toContainText('ابدأ من هنا');
   await expect(page.getByTestId('studio-first-run-onboarding')).not.toContainText('Start here');
   await expect(page.getByTestId('studio-creator-header')).toBeVisible();
@@ -303,10 +323,8 @@ test('authenticated Studio to Watch release gate surfaces core flow', async ({ p
   await expect(page.getByTestId('studio-canvas-stage')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
-  await page.evaluate(() => {
-    document.documentElement.setAttribute('lang', 'en');
-    document.documentElement.removeAttribute('dir');
-  });
+  await selectLanguage('en');
+  await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
 
   await page.getByRole('button', { name: 'Skip guidance' }).click();
   await expect(page.getByTestId('studio-first-run-onboarding')).toBeHidden();
@@ -331,17 +349,57 @@ test('authenticated Studio to Watch release gate surfaces core flow', async ({ p
 
   await page.waitForLoadState('networkidle');
   expect(requestCounts.getTranscriptRequestCount()).toBeGreaterThan(0);
+  await page.setViewportSize({ width: 1536, height: 1000 });
+  await page.goto('/studio?view=editor&lesson=' + CREATED_PROJECT_ID);
+  await page.getByRole('tab', { name: 'Transcript', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Narration text / captions' }).first()).toBeVisible();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await expect(page.getByText('Page tools', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Merge with Next' })).toBeHidden();
+  await page.getByText('Page tools', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Merge with Next' })).toBeVisible();
+
   await page.goto(`/watch?lesson=${CREATED_PROJECT_ID}`);
 
-  await expect(page.getByRole('heading', { name: 'Study With Focused Context' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Focus Mode' })).toHaveAttribute('aria-pressed', 'false');
   await expect(page.getByRole('heading', { name: 'Release Gate Lesson' })).toBeVisible();
   await expect(page.getByText('Video source unavailable for this lesson.')).toBeVisible();
-  await expect(page.getByText('Secure stream')).toBeVisible();
-  await expect(page.getByText('CC', { exact: true })).toBeVisible();
+  await expect(page.getByText('Secure stream')).toHaveCount(0);
+  await expect(page.getByLabel('Subtitle track', { exact: true })).toBeVisible();
   await expect(page.locator('#watch-subtitle-track')).toBeVisible();
   await expect(page.locator('#watch-subtitle-track')).toContainText('Original');
-  await expect(page.getByText('Welcome to the release gate lesson.').first()).toBeVisible();
+  await expect(page.getByTestId('watch-notes-column').getByText('Welcome to the release gate lesson.', { exact: true })).toBeVisible();
 
+  expectNoBrowserErrors();
+});
+
+test('opening Studio and its tabs reads analysis without starting it', async ({ page }) => {
+  const { expectNoBrowserErrors } = await setupAuthenticatedSession(page);
+  await page.route('**/api/v1/capabilities/**', (route) => route.fulfill(jsonResponse({
+    features: { ...CAPABILITIES_PAYLOAD.features, intelligence: { enabled: true } },
+  })));
+  const emptyReport = { enabled: true, status: 'empty' };
+  await page.route(`**/api/v1/projects/${CREATED_PROJECT_ID}/intelligence/`, (route) => (
+    route.fulfill(jsonResponse(emptyReport))
+  ));
+  let analysisRequests = 0;
+  await page.route(`**/api/v1/projects/${CREATED_PROJECT_ID}/intelligence/analyze/`, (route) => {
+    analysisRequests += 1;
+    return route.fulfill(jsonResponse(emptyReport));
+  });
+
+  await page.goto(`/studio?view=editor&lesson=${CREATED_PROJECT_ID}`);
+  await expect(page.getByRole('tab', { name: 'Intelligence' })).toBeVisible();
+  for (const name of ['Slides', 'Moderation', 'Intelligence']) {
+    await page.getByRole('tab', { name, exact: true }).click();
+  }
+  const analyze = page.getByRole('button', { name: 'Analyze lesson', exact: true });
+  await expect(analyze).toBeEnabled();
+  await page.waitForLoadState('networkidle');
+  expect(analysisRequests).toBe(0);
+
+  await analyze.click();
+  await expect.poll(() => analysisRequests).toBe(1);
   expectNoBrowserErrors();
 });
 
@@ -352,7 +410,7 @@ test('public Watch uses catalog transcript without the project transcript endpoi
   await page.goto(`/watch?lesson=${CREATED_PROJECT_ID}`);
 
   await expect(page.getByRole('heading', { name: 'Release Gate Lesson' })).toBeVisible();
-  await expect(page.getByText('Welcome to the release gate lesson.').first()).toBeVisible();
+  await expect(page.getByTestId('watch-notes-column').getByText('Welcome to the release gate lesson.', { exact: true })).toBeVisible();
   expect(requestCounts.getTranscriptRequestCount()).toBe(0);
   expectNoBrowserErrors();
 });

@@ -46,11 +46,13 @@ Router:
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .designer_selection import DesignerSelectionView
 from .views import (
   AdminStatsDashboardView,
   AvatarPreviewRegenerateView,
   AvatarPrepareView,
   ProjectAvatarRerenderView,
+  AvatarPreviewMediaView,
     AvatarPreviewStatusView,
     AvatarPreviewDeleteView,
     AvatarOverlayPreferenceView,
@@ -228,6 +230,8 @@ urlpatterns = [
     path("projects/<int:project_id>/intelligence/", ProjectLessonIntelligenceView.as_view(), name="project-lesson-intelligence"),
     path("projects/<int:project_id>/intelligence/analyze/", ProjectLessonIntelligenceView.as_view(), name="project-lesson-intelligence-analyze"),
     path("projects/<int:project_id>/partial-render-preview/", ProjectPartialRenderPreviewView.as_view(), name="project-partial-render-preview"),
+    path("projects/<int:project_id>/transcript-pages/<int:page_id>/designer/", DesignerSelectionView.as_view(), name="project-designer-selection"),
+    path("projects/<int:project_id>/transcript-pages/<int:page_id>/designer/<str:image>/", DesignerSelectionView.as_view(http_method_names=["get", "options"])),
     path("projects/<int:project_id>/transcript/", ProjectTranscriptView.as_view(), name="project-transcript"),
     path("projects/<int:project_id>/transcript/actions/", ProjectTranscriptActionView.as_view(), name="project-transcript-actions"),
     path("projects/<int:project_id>/transcript-pages/<int:page_id>/scene/", TranscriptPageSceneView.as_view(), name="project-transcript-page-scene"),
@@ -250,6 +254,7 @@ urlpatterns = [
     path("users/<int:user_id>/avatar/preview/", AvatarPreviewRegenerateView.as_view(), name="avatar-preview"),
     path("users/<int:user_id>/avatar/preview/<int:job_id>/", AvatarPreviewStatusView.as_view(), name="avatar-preview-status"),
     path("users/<int:user_id>/avatar/preview/status/<int:job_id>/", AvatarPreviewStatusView.as_view(), name="avatar-preview-status-v2"),
+    path("users/<int:user_id>/avatar/preview/media/", AvatarPreviewMediaView.as_view(), name="avatar-preview-media"),
     path("users/<int:user_id>/avatar/preview/delete/", AvatarPreviewDeleteView.as_view(), name="avatar-preview-delete"),
     path("projects/<int:project_id>/avatar-overlay/", AvatarOverlayPreferenceView.as_view(), name="avatar-overlay-preference"),
 

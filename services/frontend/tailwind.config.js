@@ -27,6 +27,11 @@ export default {
         'icon-md': 'var(--icon-size-md)',
         'icon-lg': 'var(--icon-size-lg)',
       },
+      minHeight: {
+        'control-sm': 'var(--control-height-sm)',
+        'control-md': 'var(--control-height-md)',
+        'control-lg': 'var(--control-height-lg)',
+      },
       width: {
         'icon-sm': 'var(--icon-size-sm)',
         'icon-md': 'var(--icon-size-md)',

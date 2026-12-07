@@ -146,7 +146,7 @@ describe('ModerationDashboard pagination and server search', () => {
     expect(rowButtons.some((text) => text.includes('History'))).toBe(true);
     expect(rowButtons.some((text) => text.includes('Manually blocked'))).toBe(true);
     expect(host.textContent).not.toContain('Filter: Manually blocked');
-    expect(actionRow.querySelector('button[aria-label="Filter moderation queue: Manually blocked"]')).toBeTruthy();
+    expect(actionRow.querySelector('button[aria-label^="Filter moderation queue: Manually blocked"]')).toBeTruthy();
     expect(mocks.listModerationReviewRequests).toHaveBeenLastCalledWith(expect.objectContaining({
       tab: 'open',
       filter: 'manually_blocked',

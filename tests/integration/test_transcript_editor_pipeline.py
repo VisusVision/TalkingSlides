@@ -1,3 +1,4 @@
+from django.test import TestCase
 # pyright: reportMissingImports=false
 
 import os
@@ -22,7 +23,8 @@ django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
 from django.test.utils import override_settings  # noqa: E402
-from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
+from rest_framework.test import force_authenticate
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from core import views  # noqa: E402
 from core.drafts import promote_project_draft  # noqa: E402
@@ -127,7 +129,8 @@ def test_transcript_patch_persists_editor_document_and_triggers_rerender(tmp_pat
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert "rerender_job" in response.data
@@ -192,7 +195,8 @@ def test_transcript_patch_partial_update_preserves_other_pages_and_original_text
     )
     force_authenticate(request, user=teacher)
 
-    response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert len(response.data["pages"]) == 2
@@ -392,7 +396,8 @@ def test_layout_only_transcript_draft_avoids_text_moderation_and_intelligence(mo
     )
     force_authenticate(request, user=teacher)
 
-    response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     project.refresh_from_db()
@@ -454,7 +459,8 @@ def test_layout_only_transcript_draft_promotes_without_render_job(monkeypatch):
     )
     force_authenticate(request, user=teacher)
 
-    response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert response.data["rerender_job"] is None
@@ -643,7 +649,8 @@ def test_transcript_rerender_does_not_create_duplicate_project(tmp_path, monkeyp
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert Project.objects.count() == 1
@@ -684,7 +691,8 @@ def test_transcript_patch_does_not_auto_split_on_double_newline():
     )
     force_authenticate(request, user=teacher)
 
-    response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
     assert response.status_code == 200
 
     pages = TranscriptPage.objects.filter(project=project).order_by("order", "id")

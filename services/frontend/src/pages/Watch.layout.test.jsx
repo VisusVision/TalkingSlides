@@ -158,7 +158,7 @@ function renderNode(node) {
   return { host, root };
 }
 
-describe('Watch notes-first layout', () => {
+describe('Watch video and study layout', () => {
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     vi.clearAllMocks();
@@ -206,7 +206,7 @@ describe('Watch notes-first layout', () => {
     host.remove();
   });
 
-  it('places notes in the desktop side column before publisher recommendations', async () => {
+  it('places transcript and notes in the study column before publisher recommendations', async () => {
     apiMocks.fetchCatalog.mockResolvedValue([lesson(376), lesson(377)]);
     apiMocks.fetchLesson.mockResolvedValue(lesson(376, { title: 'Current watch lesson' }));
     apiMocks.fetchPlaybackToken.mockResolvedValue({ video_url: '/media/watch-test.mp4', protection_mode: 'public' });
@@ -230,16 +230,17 @@ describe('Watch notes-first layout', () => {
     const notesColumn = host.querySelector('[data-testid="watch-notes-column"]');
     const contextPanel = host.querySelector('[data-testid="watch-context-panel"]');
 
-    expect(layout.className).toContain('layout-grid-12');
-    expect(videoColumn.className).toContain('lg:col-span-8');
-    expect(notesColumn.className).toContain('lg:col-span-4');
+    expect(layout.className).toContain('lg:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)]');
+    expect(videoColumn.className).toContain('lg:col-start-1');
+    expect(notesColumn.className).toContain('lg:col-start-2');
     expect(host.textContent).toContain('Personal Notebook');
     expect(contextPanel.textContent).toContain('More from this publisher');
     expect(contextPanel.querySelector('[data-testid="watch-context-list"]')).toBeNull();
 
     const sideChildren = [...notesColumn.children];
-    expect(sideChildren[0].textContent).toContain('Personal Notebook');
-    expect(sideChildren[1].textContent).toContain('More from this publisher');
+    expect(sideChildren[0].textContent).toContain('Transcript');
+    expect(sideChildren[1].textContent).toContain('Personal Notebook');
+    expect(sideChildren[2].textContent).toContain('More from this publisher');
 
     await act(async () => root.unmount());
     host.remove();

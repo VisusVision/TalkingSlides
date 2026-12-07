@@ -276,6 +276,7 @@ const TtsSettingsPanel = forwardRef(function TtsSettingsPanel({
   selectedPageKey = '',
   showLocalActions = true,
   onProjectUpdated,
+  getDraftRevision,
   onRerender,
   onDirtyChange,
 }, ref) {
@@ -632,14 +633,14 @@ const TtsSettingsPanel = forwardRef(function TtsSettingsPanel({
     setSuggestionError('');
   };
 
-  const saveDraftSettings = async ({ successMessage = 'TTS settings saved.', draftOnly = true } = {}) => {
+  const saveDraftSettings = async ({ successMessage = 'TTS settings saved.', draftOnly = true, propagateError = false } = {}) => {
     if (!project?.id) return null;
     setSaving(true);
     setError('');
     setStatusMessage('');
 
     try {
-      const updatedProject = await updateProjectTtsSettings(project.id, cleanedDraftSettings, { draftOnly });
+      const updatedProject = await updateProjectTtsSettings(project.id, cleanedDraftSettings, { draftOnly, draftRevision: getDraftRevision?.(project.id) ?? project.draft_revision });
       setDraftSettings(normalizeSettings(updatedProject?.tts_settings || cleanedDraftSettings));
       onProjectUpdated?.(updatedProject);
       if (successMessage) {
@@ -648,6 +649,7 @@ const TtsSettingsPanel = forwardRef(function TtsSettingsPanel({
       return updatedProject;
     } catch (err) {
       setError(err.message || 'Failed to update project TTS settings');
+      if (propagateError) throw err;
       return null;
     } finally {
       setSaving(false);
@@ -757,7 +759,7 @@ const TtsSettingsPanel = forwardRef(function TtsSettingsPanel({
   useImperativeHandle(ref, () => ({
     save: async () => {
       if (!hasUnsavedChanges) return project || null;
-      return saveDraftSettings({ successMessage: 'TTS settings saved.' });
+      return saveDraftSettings({ successMessage: 'TTS settings saved.', propagateError: true });
     },
     saveAndRerender: handleRerenderWithSavedSettings,
     hasUnsavedChanges: () => hasUnsavedChanges,

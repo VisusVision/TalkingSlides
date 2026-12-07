@@ -1,31 +1,24 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
-import MobileBottomNav from './MobileBottomNav';
-import SideRail from './SideRail';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import TopNavigation from './TopNavigation';
 
+const publisherUser = { id: 7, profile: { role: 'publisher' } };
 let host;
 let root;
 
-const publisherUser = {
-  id: 7,
-  username: 'publisher',
-  profile: { role: 'publisher' },
-};
-
-async function render(element, route = '/library') {
+async function render(user, route = '/library') {
   await act(async () => {
     root.render(
       <MemoryRouter initialEntries={[route]}>
-        {element}
+        <TopNavigation user={user} />
       </MemoryRouter>,
     );
   });
-  return host;
 }
 
-describe('navigation active states', () => {
+describe('top navigation', () => {
   beforeEach(() => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     host = document.createElement('div');
@@ -34,41 +27,33 @@ describe('navigation active states', () => {
   });
 
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
+    await act(async () => root.unmount());
     host.remove();
   });
 
-  it('marks the active desktop rail item as the current page with a non-color indicator', async () => {
-    await render(
-      <SideRail
-        user={publisherUser}
-        collapsed={false}
-        expanded
-        onToggleCollapse={vi.fn()}
-      />,
-    );
+  it('moves the icon-only selection when the route changes', async () => {
+    await render(publisherUser);
 
     const libraryLink = host.querySelector('a[href="/library"]');
+    const browseLink = host.querySelector('a[href="/browse"]');
     expect(libraryLink).toHaveAttribute('aria-current', 'page');
-    expect(libraryLink.className).toContain('motion-interactive');
-    expect(libraryLink.className).toContain('shadow-[inset_0_0_0_1px_var(--accent-primary)]');
-    const marker = libraryLink.querySelector('span[aria-hidden="true"]');
-    expect(marker).toBeTruthy();
-    expect(marker.className).toContain('motion-nav-indicator');
+
+    await act(async () => browseLink.click());
+
+    expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
+    expect(browseLink).toHaveAttribute('aria-current', 'page');
+    expect(browseLink.querySelector('svg')).toHaveClass('group-aria-[current=page]:text-[var(--accent-primary)]');
+    expect(libraryLink).not.toHaveAttribute('aria-current');
   });
 
-  it('marks the active mobile nav item as the current page with a visible selected marker', async () => {
-    await render(<MobileBottomNav user={publisherUser} />, '/analytics');
-
-    const analyticsLink = host.querySelector('a[href="/analytics"]');
-    expect(analyticsLink).toHaveAttribute('aria-current', 'page');
-    expect(analyticsLink.className).toContain('motion-interactive');
-    expect(analyticsLink.className).toContain('shadow-[inset_0_0_0_1px_var(--accent-primary)]');
-    const marker = analyticsLink.querySelector('span[aria-hidden="true"]');
-    expect(marker).toBeTruthy();
-    expect(marker.className).toContain('motion-nav-indicator');
+  it.each([
+    [null, ['/','/browse','/watch']],
+    [{ id: 4, profile: { role: 'student' } }, ['/','/browse','/library','/watch']],
+    [publisherUser, ['/','/browse','/studio','/library','/watch','/analytics']],
+    [{ id: 2, is_staff: true }, ['/','/browse','/studio','/library','/watch','/analytics','/moderation']],
+  ])('exposes only the allowed destinations for %j', async (user, expected) => {
+    await render(user);
+    expect([...host.querySelectorAll('nav a')].map(link => link.getAttribute('href'))).toEqual(expected);
   });
 });
 

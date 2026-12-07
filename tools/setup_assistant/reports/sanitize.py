@@ -9,16 +9,21 @@ _SECRET_KEY = re.compile(
     r"(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)",
     re.IGNORECASE,
 )
-_ASSIGNMENT = re.compile(r"(?im)\b([A-Z][A-Z0-9_]{2,})\s*=\s*([^\s,;]+)")
+_ASSIGNMENT = re.compile(r"""(?im)(?<![\w-])["']?([A-Z][A-Z0-9_-]{2,})["']?\s*[:=][ \t]*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s,;]+)""")
 _BEARER = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
-_URL_USERINFO = re.compile(r"(?P<scheme>https?://)[^/@\s:]+:[^/@\s]+@")
+_URL_USERINFO = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)[^/@\s]+@")
 _SECRET_OPTION = re.compile(
     r"(?i)^--?[^=]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)"
 )
 
 
+def is_secret_key(name: str) -> bool:
+    return bool(_SECRET_KEY.search(name))
+
+
 def sanitize_text(value: str) -> str:
     text = str(value).replace("\x00", "")
+    text = _BEARER.sub(lambda match: f"{match.group(1)} <redacted>", text)
     text = _ASSIGNMENT.sub(
         lambda match: (
             f"{match.group(1)}=<redacted>"

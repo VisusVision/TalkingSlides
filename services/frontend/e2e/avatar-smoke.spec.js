@@ -69,9 +69,9 @@ test('avatar navigation opens a working real-person-only setup', async ({ page }
 
   await page.goto('/avatar');
 
-  await expect(
-    page.getByRole('navigation', { name: 'Primary sidebar navigation' }).getByRole('link', { name: 'Avatar' }),
-  ).toBeVisible();
+  await page.getByRole('button', { name: /account menu/i }).click();
+  await expect(page.getByRole('link', { name: 'Avatar' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Create your first avatar' })).toBeVisible();
   await expect(page.getByText('Clone a real person')).toBeVisible();
   await expect(page.getByText('Create a virtual character')).toHaveCount(0);

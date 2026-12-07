@@ -3,6 +3,8 @@ from __future__ import annotations
 import locale
 import os
 import shlex
+import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -37,6 +39,9 @@ class CommandSpec:
     timeout_seconds: float = 30.0
     env: Mapping[str, str] = field(default_factory=dict)
     sanitize_output: bool = True
+    exclude_env_prefixes: tuple[str, ...] = ()
+    exclude_env_names: frozenset[str] = frozenset()
+    redact_values: tuple[str, ...] = field(default=(), repr=False)
 
     @classmethod
     def create(
@@ -47,6 +52,9 @@ class CommandSpec:
         timeout_seconds: float = 30.0,
         env: Mapping[str, str] | None = None,
         sanitize_output: bool = True,
+        exclude_env_prefixes: tuple[str, ...] = (),
+        exclude_env_names: frozenset[str] = frozenset(),
+        redact_values: tuple[str, ...] = (),
     ) -> "CommandSpec":
         return cls(
             tuple(os.fspath(item) for item in argv),
@@ -54,6 +62,9 @@ class CommandSpec:
             timeout_seconds,
             dict(env or {}),
             sanitize_output,
+            exclude_env_prefixes,
+            exclude_env_names,
+            redact_values,
         )
 
 
@@ -110,131 +121,119 @@ class CommandRunner:
         if not spec.argv:
             return self._error_result(spec, started, "No executable was provided.")
 
-        process_env = os.environ.copy()
+        if cancel_event and cancel_event.is_set():
+            return self._error_result(spec, started, "Command cancelled.", cancelled=True)
+        process_env = {
+            name: value for name, value in os.environ.items()
+            if not name.upper().startswith(spec.exclude_env_prefixes)
+            and name.upper() not in spec.exclude_env_names
+        }
         process_env.update(spec.env)
         process_env.setdefault("PYTHONIOENCODING", "utf-8")
-        creationflags = 0
-        startupinfo = None
-        if os.name == "nt":
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-
+        program = spec.argv[0]
+        if os.name == "nt" and not Path(program).suffix:
+            program += ".exe"
+        search_path = os.pathsep.join(part for part in process_env.get("PATH", os.defpath).split(os.pathsep) if part and Path(part).is_absolute())
+        executable = shutil.which(program, path=search_path)
+        if not executable or (os.name == "nt" and Path(executable).suffix.lower() != ".exe"):
+            return self._error_result(spec, started, f"Native executable unavailable: {spec.argv[0]}")
+        job = None
+        process = None
         try:
+            flags = 0
+            if os.name == "nt":
+                from .windows_job import WindowsJob
+
+                job = WindowsJob()
+                flags = subprocess.CREATE_NO_WINDOW | job.creation_flag
             process = subprocess.Popen(
-                list(spec.argv),
-                cwd=os.fspath(cwd) if cwd else None,
-                env=process_env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                shell=False,
-                creationflags=creationflags,
-                startupinfo=startupinfo,
+                [executable, *spec.argv[1:]], cwd=cwd, env=process_env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                creationflags=flags, start_new_session=os.name != "nt",
             )
-        except (FileNotFoundError, PermissionError, OSError) as exc:
+            if job:
+                job.start(process)
+        except OSError as exc:
+            if process is not None:
+                process.kill()
+                process.wait()
+                process.stdout.close()
+                process.stderr.close()
+            if job:
+                job.close()
             return self._error_result(spec, started, f"Could not start {spec.argv[0]}: {exc}")
 
-        timed_out = False
-        cancelled = False
-        deadline = started + max(spec.timeout_seconds, 0.01)
-        if output_callback:
-            stdout_bytes, stderr_bytes, timed_out, cancelled = self._stream_process(
-                process,
-                deadline,
-                cancel_event,
-                output_callback,
-                spec.sanitize_output,
-            )
-        else:
-            stdout_bytes = b""
-            stderr_bytes = b""
-            while True:
-                if cancel_event and cancel_event.is_set() and not cancelled:
-                    cancelled = True
-                    process.terminate()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 and process.poll() is None:
-                    timed_out = True
-                    process.terminate()
-                try:
-                    stdout_bytes, stderr_bytes = process.communicate(timeout=0.1)
-                    break
-                except subprocess.TimeoutExpired:
-                    if timed_out or cancelled:
-                        try:
-                            stdout_bytes, stderr_bytes = process.communicate(timeout=1)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            stdout_bytes, stderr_bytes = process.communicate()
-                        break
+        buffers = {"stdout": bytearray(), "stderr": bytearray()}
+        limit = 256 * 1024
+        overflow = set()
 
-        stdout = _decode_output(stdout_bytes)
-        stderr = _decode_output(stderr_bytes)
-        if spec.sanitize_output:
-            stdout = sanitize_text(stdout)
-            stderr = sanitize_text(stderr)
+        def read(name, stream):
+            with stream:
+                while chunk := stream.read1(8192):
+                    buffer = buffers[name]
+                    if len(buffer) + len(chunk) > limit:
+                        overflow.add(name)
+                        continue
+                    buffer.extend(chunk)
+
+        readers = [
+            Thread(target=read, args=("stdout", process.stdout), daemon=True),
+            Thread(target=read, args=("stderr", process.stderr), daemon=True),
+        ]
+        for reader in readers:
+            reader.start()
+        deadline = started + max(spec.timeout_seconds, 0.01)
+        timed_out = cancelled = False
+        try:
+            while process.poll() is None:
+                cancelled = bool(cancel_event and cancel_event.is_set())
+                timed_out = not cancelled and time.monotonic() >= deadline
+                if cancelled or timed_out:
+                    break
+                time.sleep(0.05)
+        finally:
+            if job:
+                job.close()
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.wait(timeout=5)
+
+        for reader in readers:
+            reader.join(timeout=1)
+        output = {}
+        for name, buffer in buffers.items():
+            if name in overflow:
+                # An arbitrary tail can begin inside a credential or a machine-readable record.
+                output[name] = "[Output exceeded the safe display limit.]"
+            else:
+                value = _decode_output(bytes(buffer))
+                if spec.sanitize_output:
+                    for secret in spec.redact_values:
+                        value = value.replace(secret, '<redacted>')
+                    value = sanitize_text(value)
+                output[name] = value
+            if output_callback and output[name]:
+                output_callback(name, output[name])
+        error = "Command cancelled." if cancelled else ("Command timed out." if timed_out else "")
+        if overflow and not spec.sanitize_output and not error:
+            error = "Command output exceeded the inspection limit."
         return CommandResult(
-            argv=spec.argv,
+            argv=sanitize_argv(spec.argv),
             cwd=os.fspath(cwd) if cwd else None,
             exit_code=process.returncode,
-            stdout=stdout,
-            stderr=stderr,
+            stdout=output["stdout"],
+            stderr=output["stderr"],
             duration_ms=round((time.monotonic() - started) * 1000),
             timed_out=timed_out,
             cancelled=cancelled,
-            error="Command timed out." if timed_out else ("Command cancelled." if cancelled else ""),
+            error=error,
         )
 
     @staticmethod
-    def _stream_process(
-        process: subprocess.Popen,
-        deadline: float,
-        cancel_event: Event | None,
-        output_callback: Callable[[str, str], None],
-        sanitize_output: bool,
-    ) -> tuple[bytes, bytes, bool, bool]:
-        buffers: dict[str, list[bytes]] = {"stdout": [], "stderr": []}
-
-        def read_stream(name: str, stream) -> None:
-            while True:
-                chunk = stream.read(1024)
-                if not chunk:
-                    break
-                buffers[name].append(chunk)
-                text = _decode_output(chunk)
-                output_callback(name, sanitize_text(text) if sanitize_output else text)
-
-        threads = [
-            Thread(target=read_stream, args=("stdout", process.stdout), daemon=True),
-            Thread(target=read_stream, args=("stderr", process.stderr), daemon=True),
-        ]
-        for thread in threads:
-            thread.start()
-        timed_out = False
-        cancelled = False
-        while process.poll() is None:
-            if cancel_event and cancel_event.is_set() and not cancelled:
-                cancelled = True
-                process.terminate()
-            elif time.monotonic() >= deadline:
-                timed_out = True
-                process.terminate()
-            try:
-                process.wait(timeout=0.05)
-            except subprocess.TimeoutExpired:
-                continue
-        try:
-            process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-        for thread in threads:
-            thread.join(timeout=1)
-        return b"".join(buffers["stdout"]), b"".join(buffers["stderr"]), timed_out, cancelled
-
-    @staticmethod
-    def _error_result(spec: CommandSpec, started: float, message: str) -> CommandResult:
+    def _error_result(spec: CommandSpec, started: float, message: str, *, cancelled=False) -> CommandResult:
         return CommandResult(
             argv=spec.argv,
             cwd=os.fspath(spec.cwd) if spec.cwd else None,
@@ -243,4 +242,5 @@ class CommandRunner:
             stderr="",
             duration_ms=round((time.monotonic() - started) * 1000),
             error=sanitize_text(message),
+            cancelled=cancelled,
         )

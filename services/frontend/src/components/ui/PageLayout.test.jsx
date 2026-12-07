@@ -40,7 +40,8 @@ describe('page layout primitives', () => {
     expect(page).toHaveTextContent('Content');
     expect(page.className).toContain('max-w-6xl');
     expect(page.className).toContain('gap-7');
-    expect(page.className).toContain('py-6');
+    expect(page.className).toContain('pt-2');
+    expect(page.className).toContain('pb-6');
     expect(page.className).toContain('custom-page');
     expect(page.className).not.toContain('motion-page-enter');
   });

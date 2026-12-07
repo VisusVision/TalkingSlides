@@ -1,3 +1,4 @@
+from django.test import TestCase
 # pyright: reportMissingImports=false
 """
 Integration tests for lesson publishing, dashboard visibility, and moderation gating.
@@ -36,7 +37,8 @@ django.setup()
 from django.contrib.auth.models import User  # noqa: E402
 from django.test.utils import override_settings  # noqa: E402
 from django.utils import timezone  # noqa: E402
-from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
+from rest_framework.test import force_authenticate
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from ai_agents.serializers import moderation_summary_payload  # noqa: E402
 from core import views  # noqa: E402
@@ -171,7 +173,8 @@ def _save_transcript_draft(project: Project, page: TranscriptPage, text: str):
         format="json",
     )
     force_authenticate(request, user=project.user)
-    return views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        return views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
 
 def _enable_avatar_for_teacher(user):
@@ -403,14 +406,14 @@ def test_safe_replacement_visual_clears_draft_warning_but_publish_waits_for_rere
         format="multipart",
     )
     force_authenticate(first_request, user=teacher)
-    second_request = APIRequestFactory().post(
-        f"/api/v1/projects/{project.id}/transcript-pages/{page.id}/background/",
-        {"background_file": _png_upload("safe-background.png"), "draft_only": True},
-        format="multipart",
-    )
-    force_authenticate(second_request, user=teacher)
     with override_settings(STORAGE_ROOT=str(tmp_path)):
         first_response = views.TranscriptPageBackgroundUploadView.as_view()(first_request, project_id=project.id, page_id=page.id)
+        second_request = APIRequestFactory().post(
+            f"/api/v1/projects/{project.id}/transcript-pages/{page.id}/background/",
+            {"background_file": _png_upload("safe-background.png"), "draft_only": True},
+            format="multipart",
+        )
+        force_authenticate(second_request, user=teacher)
         second_response = views.TranscriptPageBackgroundUploadView.as_view()(second_request, project_id=project.id, page_id=page.id)
     publish_response = _patch_project_publish(project, teacher, True)
 
@@ -937,7 +940,8 @@ def test_project_owner_can_rerender(tmp_path, monkeypatch):
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 202
     assert response.data["status"] == "pending"
@@ -956,7 +960,8 @@ def test_non_owner_cannot_rerender_or_enqueue_job(monkeypatch):
 
     request = APIRequestFactory().post(f"/api/v1/projects/{project.id}/rerender/", {}, format="json")
     force_authenticate(request, user=other)
-    response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
+    with TestCase.captureOnCommitCallbacks(execute=True):
+        response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 403
     assert Job.objects.count() == before_jobs

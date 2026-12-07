@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+
+import pytest
 from pathlib import Path
 
 from tools.setup_assistant.checks import CheckEngine
@@ -37,12 +42,18 @@ class CloneRunner:
 
     def run(self, spec, cancel_event=None, output_callback=None):
         self.specs.append(spec)
+        if 'rev-parse' in spec.argv or 'symbolic-ref' in spec.argv:
+            output = 'main' if 'symbolic-ref' in spec.argv else '1' * 40
+            return CommandResult(spec.argv, str(spec.cwd), 0, output, '', 1)
         destination = Path(spec.argv[-1])
         destination.mkdir(parents=True, exist_ok=True)
         if output_callback:
             output_callback("stderr", "Cloning objects\n")
-        if self.mode == "success":
+        if self.mode in {'success', 'wrong-origin'}:
             make_repository(destination)
+            (destination / '.git').mkdir()
+            origin = 'https://github.com/VisusVision/TalkingSlides.git' if self.mode == 'success' else 'https://github.com/example/TalkingSlides.git'
+            (destination / '.git' / 'config').write_text(f'[remote "origin"]\nurl = {origin}\n')
             return CommandResult(spec.argv, str(spec.cwd), 0, "done\n", "progress\n", 1)
         if self.mode == "cancel":
             return CommandResult(spec.argv, str(spec.cwd), None, "", "", 1, cancelled=True, error="Command cancelled.")
@@ -137,19 +148,18 @@ def test_successful_clone_uses_argument_array_and_validates(tmp_path: Path) -> N
         progress=lambda channel, text: progress.append((channel, text)),
     )
     assert result.ok
-    assert runner.specs[0].argv[-1] == os.fspath(destination.resolve())
-    assert runner.specs[0].argv[1:7] == (
-        "clone",
-        "--progress",
-        "--branch",
-        "main",
-        "--single-branch",
-        request.repository_url,
+    temporary_checkout = Path(runner.specs[0].argv[-1])
+    assert temporary_checkout.parent.parent == destination.parent.resolve()
+    assert temporary_checkout.parent != destination.resolve()
+    assert temporary_checkout.name == 'checkout'
+    assert destination.is_dir()
+    assert runner.specs[0].argv[-6:-1] == (
+        "--branch", "main", "--single-branch", "--", request.repository_url,
     )
     assert progress
 
 
-def test_failed_and_cancelled_clones_clean_only_new_destination(tmp_path: Path) -> None:
+def test_failed_and_cancelled_clones_leave_the_destination_absent(tmp_path: Path) -> None:
     for mode in ("failure", "cancel"):
         destination = tmp_path / mode
         result = CloneManager(CloneRunner(mode), git_executable="git").execute(
@@ -157,7 +167,7 @@ def test_failed_and_cancelled_clones_clean_only_new_destination(tmp_path: Path) 
             confirmed=True,
         )
         assert not result.ok
-        assert result.cleaned_incomplete_destination
+        assert result.temporary_directory.is_dir()
         assert not destination.exists()
 
     existing = tmp_path / "existing-empty"
@@ -167,7 +177,7 @@ def test_failed_and_cancelled_clones_clean_only_new_destination(tmp_path: Path) 
         confirmed=True,
     )
     assert not result.ok
-    assert not result.cleaned_incomplete_destination
+    assert result.temporary_directory is None
     assert existing.is_dir()
 
 
@@ -176,11 +186,105 @@ def test_non_empty_destination_and_unsafe_ref_are_rejected(tmp_path: Path) -> No
     destination.mkdir()
     (destination / "keep.txt").write_text("keep", encoding="utf-8")
     manager = CloneManager(CloneRunner(), git_executable="git")
-    assert "not empty" in manager.preflight(CloneRequest(destination))
+    assert "already exists" in manager.preflight(CloneRequest(destination))
     assert "safe branch" in manager.preflight(CloneRequest(tmp_path / "new", ref="--upload-pack=bad"))
 
 
-def test_post_clone_validation_failure_is_reported_and_cleaned(tmp_path: Path) -> None:
+@pytest.mark.parametrize('url', ['--upload-pack=bad', 'file:///tmp/repo', 'https://[bad', 'https://user:password@github.com/VisusVision/TalkingSlides.git', 'https://github.com/VisusVision/TalkingSlides.git?token=test'])
+def test_malformed_and_untrusted_urls_never_start_git(tmp_path, url):
+    runner = CloneRunner()
+    result = CloneManager(runner, git_executable='git').execute(CloneRequest(tmp_path / 'new', url), confirmed=True)
+    assert not result.ok and not runner.specs
+    assert url not in result.error
+
+
+def test_concurrent_destination_is_preserved(tmp_path):
+    destination = tmp_path / 'new'
+
+    class RacedRunner(CloneRunner):
+        def run(self, spec, cancel_event=None, output_callback=None):
+            if 'clone' in spec.argv:
+                destination.mkdir()
+                (destination / 'keep.txt').write_text('irreplaceable')
+            return super().run(spec, cancel_event, output_callback)
+
+    result = CloneManager(RacedRunner(), git_executable='git').execute(CloneRequest(destination), confirmed=True)
+    assert not result.ok and 'appeared' in result.error
+    assert (destination / 'keep.txt').read_text() == 'irreplaceable'
+
+
+def test_concurrent_attempts_promote_at_most_one_checkout(tmp_path):
+    destination = tmp_path / 'new'
+    barrier = Barrier(2)
+
+    class ConcurrentRunner(CloneRunner):
+        def run(self, spec, cancel_event=None, output_callback=None):
+            if 'clone' in spec.argv:
+                barrier.wait(timeout=5)
+            return super().run(spec, cancel_event, output_callback)
+
+    def clone(_):
+        return CloneManager(ConcurrentRunner(), git_executable='git').execute(CloneRequest(destination), confirmed=True)
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(clone, range(2)))
+    assert sum(item.ok for item in results) == 1
+    assert len({item.temporary_directory for item in results}) == 2
+    assert validate_repository(destination).valid
+
+
+def test_cancellation_at_verification_preserves_destination_absence(tmp_path):
+    destination = tmp_path / 'new'
+    cancel = Event()
+
+    def progress(_channel, message):
+        if 'Verifying' in message:
+            cancel.set()
+
+    result = CloneManager(CloneRunner(), git_executable='git').execute(
+        CloneRequest(destination), confirmed=True, cancel_event=cancel, progress=progress,
+    )
+    assert not result.ok and 'cancelled' in result.error
+    assert not destination.exists()
+
+
+def test_incorrect_origin_is_never_promoted(tmp_path):
+    destination = tmp_path / 'new'
+    result = CloneManager(CloneRunner('wrong-origin'), git_executable='git').execute(CloneRequest(destination), confirmed=True)
+    assert not result.ok and 'origin did not match' in result.error
+    assert not destination.exists()
+
+
+def test_linked_destination_and_parent_are_rejected(tmp_path):
+    original = tmp_path / 'owned-by-user'
+    original.mkdir()
+    (original / 'keep.txt').write_text('irreplaceable')
+    link = tmp_path / 'junction'
+    if os.name == 'nt':
+        created = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(original)], capture_output=True)
+        assert created.returncode == 0
+    else:
+        link.symlink_to(original, target_is_directory=True)
+    runner = CloneRunner()
+    for path in (link, link / 'new'):
+        result = CloneManager(runner, git_executable='git').execute(CloneRequest(path), confirmed=True)
+        assert not result.ok and 'reparse' in result.error
+    assert not runner.specs
+    assert (original / 'keep.txt').read_text() == 'irreplaceable'
+
+
+def test_clone_reports_permission_failure_without_touching_destination(monkeypatch, tmp_path):
+    def deny(*args, **kwargs):
+        raise PermissionError('Access denied')
+
+    monkeypatch.setattr(Path, 'mkdir', deny)
+    destination = tmp_path / 'new'
+    result = CloneManager(CloneRunner(), git_executable='git').execute(CloneRequest(destination), confirmed=True)
+    assert not result.ok and 'Access denied' in result.error
+    assert not destination.exists()
+
+
+def test_post_clone_validation_failure_is_reported_and_retained(tmp_path: Path) -> None:
     destination = tmp_path / "invalid-clone"
     result = CloneManager(CloneRunner("invalid"), git_executable="git").execute(
         CloneRequest(destination),
@@ -188,4 +292,5 @@ def test_post_clone_validation_failure_is_reported_and_cleaned(tmp_path: Path) -
     )
     assert not result.ok
     assert "validation failed" in result.error
-    assert result.cleaned_incomplete_destination
+    assert result.temporary_directory.is_dir()
+    assert not destination.exists()

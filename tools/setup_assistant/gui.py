@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import os
 import platform
 from pathlib import Path
@@ -21,18 +22,21 @@ from .configuration import AttentionLevel, action_required_items, inspect_config
 from .models import APP_NAME, VERSION, CheckResult, CheckRun, CheckStatus, Profile
 from .reports import render_text, sanitize_text, write_report
 from .repository import (
+    CANDIDATE_LOCAL_ONLY,
     RepositoryContext,
     RepositoryState,
+    candidate_revision,
     forget_repository,
     initial_repository_context,
+    has_public_origin,
     load_repository_settings,
+    preference_path,
     save_repository_preference,
     select_system_only,
     validate_repository,
 )
 from .resources import asset_path
 from .runner import CommandResult
-from .runtime import RuntimeManager
 from .services import (
     SERVICE_REGISTRY,
     ServiceController,
@@ -64,6 +68,7 @@ class CheckWorker(QtCore.QObject):
         self.profile = profile
         self.full = full
         self.system_only = system_only
+        self.cancel_event = Event()
 
     @QtCore.Slot()
     def run(self) -> None:
@@ -74,8 +79,12 @@ class CheckWorker(QtCore.QObject):
                 full=self.full,
                 system_only=self.system_only,
                 progress=self.progress.emit,
+                cancel_event=self.cancel_event,
             )
-            self.completed.emit(result)
+            if self.cancel_event.is_set():
+                self.failed.emit("Diagnostics cancelled.")
+            else:
+                self.completed.emit(result)
         except Exception as exc:  # GUI boundary
             self.failed.emit(sanitize_text(str(exc)))
 
@@ -84,14 +93,15 @@ class TaskWorker(QtCore.QObject):
     completed = QtCore.Signal(object)
     failed = QtCore.Signal(str)
 
-    def __init__(self, function: Callable[[], object]) -> None:
+    def __init__(self, function: Callable[[Event], object]) -> None:
         super().__init__()
         self.function = function
+        self.cancel_event = Event()
 
     @QtCore.Slot()
     def run(self) -> None:
         try:
-            self.completed.emit(self.function())
+            self.completed.emit(self.function(self.cancel_event))
         except Exception as exc:  # GUI boundary
             self.failed.emit(sanitize_text(str(exc)))
 
@@ -125,14 +135,11 @@ class ServiceLogDialog(QtWidgets.QDialog):
         self,
         service_name: str,
         initial_text: str,
-        follow_spec,
         parent: QtWidgets.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"{service_name} — sanitized logs")
         self.resize(850, 560)
-        self._follow_spec = follow_spec
-        self._process: QtCore.QProcess | None = None
         layout = QtWidgets.QVBoxLayout(self)
         self.output = QtWidgets.QPlainTextEdit()
         self.output.setReadOnly(True)
@@ -147,13 +154,9 @@ class ServiceLogDialog(QtWidgets.QDialog):
         clear_button = QtWidgets.QPushButton("Clear display")
         clear_button.setToolTip("Clears only this display. Docker logs are not deleted.")
         clear_button.clicked.connect(self.output.clear)
-        self.follow_button = QtWidgets.QPushButton("Start follow")
-        self.follow_button.setEnabled(follow_spec is not None)
-        self.follow_button.clicked.connect(self._toggle_follow)
         controls.addWidget(copy_button)
         controls.addWidget(save_button)
         controls.addWidget(clear_button)
-        controls.addWidget(self.follow_button)
         controls.addStretch()
         layout.addLayout(controls)
 
@@ -166,40 +169,6 @@ class ServiceLogDialog(QtWidgets.QDialog):
         except OSError as exc:
             QtWidgets.QMessageBox.critical(self, "Save failed", sanitize_text(str(exc)))
 
-    def _toggle_follow(self) -> None:
-        if self._process and self._process.state() != QtCore.QProcess.ProcessState.NotRunning:
-            self._process.terminate()
-            self.follow_button.setText("Start follow")
-            return
-        if self._follow_spec is None:
-            return
-        self._process = QtCore.QProcess(self)
-        if self._follow_spec.cwd:
-            self._process.setWorkingDirectory(os.fspath(self._follow_spec.cwd))
-        self._process.readyReadStandardOutput.connect(self._read_stdout)
-        self._process.readyReadStandardError.connect(self._read_stderr)
-        self._process.finished.connect(lambda *_: self.follow_button.setText("Start follow"))
-        self._process.start(self._follow_spec.argv[0], list(self._follow_spec.argv[1:]))
-        self.follow_button.setText("Stop follow")
-
-    def _append(self, value: bytes) -> None:
-        text = sanitize_text(bytes(value).decode("utf-8", errors="replace"))
-        if text:
-            self.output.appendPlainText(text.rstrip())
-
-    def _read_stdout(self) -> None:
-        if self._process:
-            self._append(self._process.readAllStandardOutput().data())
-
-    def _read_stderr(self) -> None:
-        if self._process:
-            self._append(self._process.readAllStandardError().data())
-
-    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        if self._process and self._process.state() != QtCore.QProcess.ProcessState.NotRunning:
-            self._process.terminate()
-        super().closeEvent(event)
-
 
 class SetupAssistantWindow(QtWidgets.QMainWindow):
     def __init__(self, repository: Path | None = None) -> None:
@@ -210,6 +179,12 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             self.setWindowIcon(QtGui.QIcon(os.fspath(icon)))
         self.resize(1180, 780)
         self.setMinimumSize(900, 620)
+        self._closing = False
+        self._settings = QtCore.QSettings(str(preference_path().with_name("setup-appearance.ini")), QtCore.QSettings.Format.IniFormat)
+        self._dark = self._settings.value("appearance", "light") == "dark" or (
+            self._settings.value("appearance", "light") == "system"
+            and self.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128
+        )
         self._last_run: CheckRun | None = None
         self._last_service_snapshots: tuple[ServiceSnapshot, ...] = ()
         self._thread: QtCore.QThread | None = None
@@ -245,14 +220,14 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
         self.navigation = QtWidgets.QListWidget()
         self.navigation.setObjectName("navigation")
-        self.navigation.setFixedWidth(230)
+        self.navigation.setFixedWidth(195)
         self.navigation.addItems(
             [
                 "Overview",
                 "Repository",
-                "Requirements",
-                "System Diagnostics",
-                "Services",
+                "Prerequisites",
+                "Health Center",
+                "Service Control",
                 "Configuration",
                 "Report",
             ]
@@ -275,7 +250,11 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self._refresh_configuration()
         self._initialize_service_cards()
         self._update_action_required()
-        self.navigation.setCurrentRow(1 if self._active_repository is None and not self._system_only else 0)
+        self.navigation.setCurrentRow(0)
+        self.cancel_operation = QtWidgets.QPushButton("Cancel operation")
+        self.cancel_operation.clicked.connect(self._cancel_operation)
+        self.cancel_operation.hide()
+        self.statusBar().addPermanentWidget(self.cancel_operation)
 
     def _header(self) -> QtWidgets.QWidget:
         header = QtWidgets.QFrame()
@@ -290,13 +269,20 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.header_mode.setAccessibleName("Operating mode")
         layout.addWidget(self.header_mode)
         self.repository_selector = QtWidgets.QComboBox()
-        self.repository_selector.setMinimumWidth(320)
+        self.repository_selector.setMinimumWidth(185)
+        self.repository_selector.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.repository_selector.setAccessibleName("Active repository selector")
         self.repository_selector.activated.connect(self._select_recent_repository)
         layout.addWidget(self.repository_selector)
         change = QtWidgets.QPushButton("Change")
         change.clicked.connect(lambda: self.navigation.setCurrentRow(1))
         layout.addWidget(change)
+        theme = QtWidgets.QComboBox()
+        theme.setAccessibleName("Appearance theme")
+        theme.addItems(["System", "Light", "Dark"])
+        theme.setCurrentText(str(self._settings.value("appearance", "light")).title())
+        theme.currentTextChanged.connect(self._change_theme)
+        layout.addWidget(theme)
         return header
 
     @staticmethod
@@ -316,10 +302,10 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
     def _welcome_page(self) -> QtWidgets.QWidget:
         page, layout = self._page(
-            APP_NAME,
-            "Repository-aware diagnostics and guarded local service controls for TalkingSlides.",
+            "Set up your local workspace",
+            "Check this PC, connect a TalkingSlides checkout, and manage its local services.",
         )
-        product = QtWidgets.QLabel("TalkingSlides")
+        product = QtWidgets.QLabel("TalkingSlides  /  Windows setup" if platform.system() == "Windows" else "TalkingSlides  /  Local setup")
         product.setObjectName("hero")
         layout.addWidget(product)
         self.overview_mode = QtWidgets.QLabel()
@@ -327,29 +313,46 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.overview_mode.setWordWrap(True)
         layout.addWidget(self.overview_mode)
         layout.addWidget(QtWidgets.QLabel(f"Detected host: {platform.system()} {platform.release()}"))
-        layout.addWidget(QtWidgets.QLabel(f"Application version: {VERSION}"))
+        layout.addWidget(QtWidgets.QLabel(f"Setup Assistant version: {VERSION}"))
+        if revision := candidate_revision():
+            candidate = QtWidgets.QLabel(f"Release candidate · revision {revision[:12]}")
+            candidate.setToolTip(revision)
+            layout.addWidget(candidate)
         buttons = QtWidgets.QHBoxLayout()
-        quick = QtWidgets.QPushButton("Quick Check")
+        quick = QtWidgets.QPushButton("1. Check prerequisites")
         quick.setObjectName("primaryButton")
         quick.clicked.connect(lambda: self._start_check(False))
-        full = QtWidgets.QPushButton("Full Check")
-        full.clicked.connect(lambda: self._start_check(True))
-        services = QtWidgets.QPushButton("Open Services")
+        full = QtWidgets.QPushButton("Open Health Center")
+        choose = QtWidgets.QPushButton("2. Connect a checkout")
+        choose.clicked.connect(lambda: self.navigation.setCurrentRow(1))
+        config = QtWidgets.QPushButton("3. Review configuration")
+        config.clicked.connect(lambda: self.navigation.setCurrentRow(5))
+        full.clicked.connect(lambda: self.navigation.setCurrentRow(3))
+        services = QtWidgets.QPushButton("4. Open service controls")
         services.clicked.connect(lambda: self.navigation.setCurrentRow(4))
         buttons.addWidget(quick)
-        buttons.addWidget(full)
+        buttons.addWidget(choose)
+        buttons.addWidget(config)
         buttons.addWidget(services)
+        layout.addWidget(full, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
         buttons.addStretch()
         layout.addLayout(buttons)
         action_group = QtWidgets.QGroupBox("Action Required")
         action_layout = QtWidgets.QVBoxLayout(action_group)
         self.action_required_list = QtWidgets.QTreeWidget()
-        self.action_required_list.setHeaderLabels(["Priority", "Item", "Affected feature", "Next step"])
+        self.action_required_list.setHeaderLabels(["Priority", "Item", "Affected feature"])
         self.action_required_list.setRootIsDecorated(False)
+        self.action_required_list.setColumnWidth(0, 115)
+        self.action_required_list.setColumnWidth(1, 245)
         action_layout.addWidget(self.action_required_list)
+        self.action_required_detail = QtWidgets.QLabel()
+        self.action_required_detail.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.action_required_detail.setWordWrap(True)
+        self.action_required_list.currentItemChanged.connect(self._show_action_required_detail)
+        action_layout.addWidget(self.action_required_detail)
         layout.addWidget(action_group, 1)
         safety = QtWidgets.QLabel(
-            "Checks are read-only by default. Starts, stops, clones, pulls, builds, and file creation always require an explicit action."
+            "Review prerequisites in Health Center. Follow the provider’s installation and terms prompts for any missing software."
         )
         safety.setObjectName("infoCard")
         safety.setWordWrap(True)
@@ -357,8 +360,10 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         return page
 
     def _repository_page(self) -> QtWidgets.QWidget:
+        revision = candidate_revision()
         page, layout = self._page(
             "Repository onboarding",
+            CANDIDATE_LOCAL_ONLY if revision else
             "Use a detected checkout, choose an existing folder, clone the public repository, or continue with system checks only.",
         )
         self.detected_button = QtWidgets.QPushButton("Use detected repository")
@@ -389,6 +394,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         clone_group = QtWidgets.QGroupBox("Clone TalkingSlides")
         clone_form = QtWidgets.QFormLayout(clone_group)
         self.clone_url = QtWidgets.QLineEdit(DEFAULT_REPOSITORY_URL)
+        self.clone_url.setReadOnly(True)
         self.clone_url.setAccessibleName("Clone repository URL")
         self.clone_ref = QtWidgets.QLineEdit(DEFAULT_REPOSITORY_REF)
         self.clone_ref.setAccessibleName("Clone branch or ref")
@@ -402,7 +408,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         destination_row.addWidget(self.clone_destination, 1)
         destination_row.addWidget(destination_browse)
         clone_form.addRow("Repository URL", self.clone_url)
-        clone_form.addRow("Branch / ref", self.clone_ref)
+        clone_form.addRow("Public branch (advanced)", self.clone_ref)
         clone_form.addRow("Destination", destination_row)
         clone_actions = QtWidgets.QHBoxLayout()
         self.clone_button = QtWidgets.QPushButton("Clone")
@@ -425,6 +431,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.clone_output.setPlaceholderText("Sanitized Git progress appears here.")
         clone_form.addRow(self.clone_output)
         layout.addWidget(clone_group)
+        clone_group.setHidden(bool(revision))
         system_only = QtWidgets.QPushButton("Continue with system checks only")
         system_only.clicked.connect(self._enable_system_only)
         layout.addWidget(system_only, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
@@ -433,7 +440,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
     def _requirements_page(self) -> QtWidgets.QWidget:
         page, layout = self._page(
-            "Requirements",
+            "Prerequisites",
             "Host, architecture, memory, storage, Docker, Compose, virtualization, display, and GPU readiness.",
         )
         self.requirements_summary = QtWidgets.QTextBrowser()
@@ -446,8 +453,8 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
     def _diagnostics_page(self) -> QtWidgets.QWidget:
         page, layout = self._page(
-            "System Diagnostics",
-            "Grouped results use native exit codes and keep sanitized stdout, stderr, timings, and remediation separate.",
+            "Health Center",
+            "Check prerequisites and service health. Select a result to see details and what to do next.",
         )
         controls = QtWidgets.QHBoxLayout()
         controls.addWidget(QtWidgets.QLabel("Check profile"))
@@ -485,7 +492,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
     def _services_page(self) -> QtWidgets.QWidget:
         page, layout = self._page(
-            "Services Control Center",
+            "Service Control Center",
             "Inspect and control only declared services. Commands are repository-scoped and never build, pull, prune, or delete data implicitly.",
         )
         controls = QtWidgets.QHBoxLayout()
@@ -533,6 +540,13 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.service_operation_output.setMaximumBlockCount(500)
         self.service_operation_output.setMaximumHeight(120)
         self.service_operation_output.setPlaceholderText("Sanitized command previews and operation results appear here.")
+        details = QtWidgets.QToolButton()
+        details.setText("Show operation details")
+        details.setCheckable(True)
+        self.service_operation_output.hide()
+        details.toggled.connect(self.service_operation_output.setVisible)
+        details.toggled.connect(lambda shown: details.setText('Hide operation details' if shown else 'Show operation details'))
+        layout.addWidget(details, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.service_operation_output)
         self.service_refresh_timer = QtCore.QTimer(self)
         self.service_refresh_timer.setInterval(30_000)
@@ -562,7 +576,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         metadata.setText(
             f"{definition.category}"
             + (f" • {definition.public_url}" if definition.public_url else "")
-            + (f" • ports {', '.join(str(port) for port in definition.expected_ports)}" if definition.expected_ports else "")
+            + (f" • default ports {', '.join(str(port) for port in definition.expected_ports)}" if definition.expected_ports else "")
         )
         metadata.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(metadata)
@@ -592,11 +606,12 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         details = QtWidgets.QPushButton("Details")
         details.clicked.connect(lambda _checked=False, service_id=definition.service_id: self._service_details(service_id))
         actions.addWidget(details)
-        if definition.public_url:
-            open_url = QtWidgets.QPushButton("Open")
-            open_url.setToolTip(definition.public_url)
+        if definition.service_id in {"api", "frontend"}:
+            open_url = QtWidgets.QPushButton("Open Studio" if definition.service_id == "frontend" else "Open API")
+            open_url.setEnabled(False)
+            buttons["open"] = open_url
             open_url.clicked.connect(
-                lambda _checked=False, url=definition.public_url: QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+                lambda _checked=False, service_id=definition.service_id: self._open_service(service_id)
             )
             actions.addWidget(open_url)
         if definition.manual_guidance:
@@ -616,6 +631,24 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             "snapshot": None,
         }
         return card
+
+    def _open_service(self, service_id: str) -> None:
+        snapshot = self.service_cards[service_id]["snapshot"]
+        if snapshot and snapshot.open_url:
+            repository = self._active_repository
+
+            def open_when_ready(current: ServiceSnapshot) -> None:
+                self._update_service_card(current)
+                if current.open_url:
+                    QtGui.QDesktopServices.openUrl(QtCore.QUrl(current.open_url))
+                else:
+                    self.statusBar().showMessage("The selected services are still getting ready.", 7000)
+
+            self._start_task(
+                "Checking launch readiness",
+                lambda cancel: ServiceController(repository).inspect(service_id, cancel),
+                open_when_ready,
+            )
 
     def _configuration_page(self) -> QtWidgets.QWidget:
         page, layout = self._page(
@@ -668,13 +701,15 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         blocker = QtCore.QSignalBlocker(self.repository_selector)
         self.repository_selector.clear()
         if self._active_repository:
-            self.repository_selector.addItem(os.fspath(self._active_repository), os.fspath(self._active_repository))
+            self.repository_selector.addItem(self._active_repository.name, os.fspath(self._active_repository))
+            self.repository_selector.setItemData(0, os.fspath(self._active_repository), QtCore.Qt.ItemDataRole.ToolTipRole)
         settings = load_repository_settings()
         for recent in settings.recent_repositories:
             text = os.fspath(recent)
             if self._active_repository and recent == self._active_repository:
                 continue
-            self.repository_selector.addItem(text, text)
+            self.repository_selector.addItem(recent.name, text)
+            self.repository_selector.setItemData(self.repository_selector.count() - 1, text, QtCore.Qt.ItemDataRole.ToolTipRole)
         self.repository_selector.addItem("System checks only", "__system_only__")
         del blocker
         if self._active_repository:
@@ -749,7 +784,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
     @QtCore.Slot()
     def _validate_repository(self) -> None:
         text = self.repository_edit.text().strip()
-        dark = self.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128
+        dark = self._dark
         if not text:
             presentation = status_presentation(ServiceStatus.NOT_CONFIGURED, dark=dark)
             self.repository_state.setText(f"{status_text(ServiceStatus.NOT_CONFIGURED)} — No repository selected.")
@@ -759,14 +794,17 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         validation = validate_repository(text)
         if validation.valid:
             presentation = status_presentation(ServiceStatus.HEALTHY, dark=dark)
-            git_note = " Git metadata found." if validation.git_metadata else " Git metadata is not required for portable source."
+            git_note = (
+                " Public TalkingSlides origin." if has_public_origin(validation.path)
+                else " Local checkout. Confirm this is the folder you intend to use."
+            )
             self.repository_state.setText(f"{status_text(ServiceStatus.HEALTHY)} — Repository markers found.{git_note}")
             self.repository_state.setToolTip(presentation.description)
         else:
             presentation = status_presentation(ServiceStatus.BLOCKED, dark=dark)
+            problem = validation.revision_issue or f"Missing: {', '.join(validation.missing_markers)}"
             self.repository_state.setText(
-                f"{status_text(ServiceStatus.BLOCKED)} — Not a TalkingSlides repository. "
-                f"Missing: {', '.join(validation.missing_markers)}"
+                f"{status_text(ServiceStatus.BLOCKED)} — {problem}"
             )
             self.repository_state.setToolTip("Select the repository root containing every listed project marker.")
         self.repository_state.setStyleSheet(f"color: {presentation.light_color}")
@@ -784,7 +822,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(
                 self,
                 "Invalid repository",
-                f"Missing project markers:\n{chr(10).join(validation.missing_markers)}",
+                validation.problem,
             )
             return
         try:
@@ -850,23 +888,11 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         if error:
             QtWidgets.QMessageBox.warning(self, "Clone unavailable", error)
             return
-        existing = validate_repository(request.destination)
-        if request.destination.exists() and existing.valid:
-            self.repository_edit.setText(os.fspath(existing.path))
-            self._activate_selected_repository()
-            return
-        command = manager.command(request)
-        preview = "\n".join(
-            (
-                f"Repository: {sanitized_repository_url(request.repository_url)}",
-                f"Destination: {request.destination.resolve(strict=False)}",
-                f"Branch/ref: {request.ref}",
-                "",
-                "Git will clone one branch. Duration and network usage depend on repository size.",
-                "",
-                "Command arguments:",
-                "\n".join(f"  {index}: {sanitize_text(value)}" for index, value in enumerate(command)),
-            )
+        preview = (
+            f"{sanitized_repository_url(request.repository_url)}\n"
+            f"Branch: {request.ref}\n\n"
+            f"New checkout: {request.destination.absolute()}\n\n"
+            "The assistant downloads and verifies the selected branch before placing it here."
         )
         answer = QtWidgets.QMessageBox.question(
             self,
@@ -923,9 +949,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             self.navigation.setCurrentRow(0)
             return
         self._context = RepositoryContext(RepositoryState.CLONE_FAILED, result.validation, result.error)
-        self.clone_output.appendPlainText(f"Clone failed: {sanitize_text(result.error)}")
-        if result.cleaned_incomplete_destination:
-            self.clone_output.appendPlainText("Removed only the incomplete destination created by this clone attempt.")
+        self.clone_output.appendPlainText(sanitize_text(result.error))
 
     @QtCore.Slot()
     def _clone_finished(self) -> None:
@@ -934,12 +958,14 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.clone_button.setEnabled(True)
         self.clone_cancel.setEnabled(False)
         self._set_busy(False)
+        if self._closing:
+            self.close()
 
     def _selected_profile(self) -> Profile:
         return Profile(self.profile_combo.currentText())
 
     def _start_check(self, full: bool) -> None:
-        if self._thread and self._thread.isRunning():
+        if self._busy():
             return
         self.navigation.setCurrentRow(3)
         self.progress_bar.setVisible(True)
@@ -966,11 +992,15 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self._thread.finished.connect(self._check_thread_finished)
         self._thread.finished.connect(self._thread.deleteLater)
         self._thread.start()
+        self._set_busy(True)
 
     @QtCore.Slot()
     def _check_thread_finished(self) -> None:
         self._worker = None
         self._thread = None
+        self._set_busy(False)
+        if self._closing:
+            self.close()
 
     @QtCore.Slot(str, int, int)
     def _on_progress(self, title: str, current: int, total: int) -> None:
@@ -987,10 +1017,17 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.full_recheck_button.setEnabled(True)
         self._render_results(run)
         self.report_preview.setPlainText(render_text(run))
-        lines = [f"<h3>{run.status.value.title()}</h3>", f"<p>{run.counts}</p>"]
-        for result in run.results:
-            if result.category in {"Requirements", "Windows", "Linux", "Docker", "Optional integrations"}:
-                lines.append(f"<p><b>{result.title}</b>: {sanitize_text(result.summary)}</p>")
+        requirements = [result for result in run.results if result.category in {"Requirements", "Windows", "Linux", "Docker", "Optional integrations"}]
+        counts = (
+            (CheckStatus.PASS, "passed"), (CheckStatus.WARNING, "warnings"),
+            (CheckStatus.FAILURE, "need attention"), (CheckStatus.SKIPPED, "skipped"),
+        )
+        summary = " · ".join(f"{sum(item.status is status for item in requirements)} {label}" for status, label in counts)
+        lines = [f"<h3>System check results</h3><p>{summary}</p>"]
+        for result in requirements:
+            title = html.escape(result.title)
+            detail = html.escape(sanitize_text(result.summary))
+            lines.append(f"<p><b>{title}</b> — {detail}</p>")
         self.requirements_summary.setHtml("".join(lines))
         self._update_action_required()
 
@@ -1004,7 +1041,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
     def _render_results(self, run: CheckRun) -> None:
         self.result_tree.clear()
-        dark = self.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128
+        dark = self._dark
         for result in run.results:
             status = CHECK_STATUS_MAP[result.status]
             presentation = status_presentation(status, dark=dark)
@@ -1062,7 +1099,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
     def _update_service_card(self, snapshot: ServiceSnapshot) -> None:
         card = self.service_cards[snapshot.definition.service_id]
-        dark = self.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128
+        dark = self._dark
         presentation = status_presentation(snapshot.status, dark=dark)
         badge: QtWidgets.QLabel = card["badge"]  # type: ignore[assignment]
         badge.setText(status_text(snapshot.status))
@@ -1078,6 +1115,18 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         for action, button in buttons.items():
             button.setToolTip("")
             enabled = not repository_blocked and not self._busy()
+            if snapshot.definition.service_type is ServiceType.COMPOSE:
+                if action == "open":
+                    enabled = enabled and bool(snapshot.open_url)
+                    button.setToolTip(snapshot.open_url)
+                elif action == "start":
+                    enabled = enabled and snapshot.status in {ServiceStatus.STOPPED, ServiceStatus.FAILED} and snapshot.exit_code == 0
+                elif action in {"stop", "restart"}:
+                    enabled = enabled and snapshot.status in {ServiceStatus.RUNNING, ServiceStatus.HEALTHY, ServiceStatus.STARTING, ServiceStatus.DEGRADED}
+                elif action == "logs":
+                    enabled = enabled and bool(snapshot.details) and snapshot.exit_code == 0
+                else:
+                    enabled = enabled and snapshot.exit_code == 0
             if snapshot.definition.service_id == "ollama" and action == "stop":
                 enabled = enabled and snapshot.assistant_owned
                 if not snapshot.assistant_owned:
@@ -1114,7 +1163,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         repository = self._active_repository
         self._start_task(
             "Refreshing service status",
-            lambda: ServiceController(repository).inspect_all(),
+            lambda cancel: ServiceController(repository).inspect_all(cancel),
             self._services_refreshed,
         )
 
@@ -1126,8 +1175,9 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             snapshot = by_id.get(definition.service_id)
             if snapshot:
                 self._update_service_card(snapshot)
-            elif definition.repository_required and not self._active_repository:
-                self._update_service_card(ServiceSnapshot(definition, ServiceStatus.BLOCKED, "Repository required"))
+            elif definition.repository_required:
+                explanation = "Refresh to check current status." if self._active_repository else "Repository required"
+                self._update_service_card(ServiceSnapshot(definition, ServiceStatus.BLOCKED, explanation))
         self._update_action_required()
 
     def _service_action(self, service_id: str, action: str) -> None:
@@ -1141,8 +1191,8 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         if action == "logs":
             self._start_task(
                 f"Loading {definition.display_name} logs",
-                lambda: controller.logs(service_id),
-                lambda result: self._show_logs(definition, controller, result),
+                lambda cancel: controller.logs(service_id, cancel_event=cancel),
+                lambda result: self._show_logs(definition, result),
             )
             return
         try:
@@ -1173,7 +1223,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self.service_operation_output.setPlainText("\n".join(preview))
         self._start_task(
             f"{action.title()} {definition.display_name}",
-            lambda: ServiceController(self._active_repository).execute(service_id, action, confirmed=True),
+            lambda cancel: controller.execute(service_id, action, confirmed=True, cancel_event=cancel),
             self._service_operation_completed,
         )
 
@@ -1201,7 +1251,6 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
     def _show_logs(
         self,
         definition: ServiceDefinition,
-        controller: ServiceController,
         payload: object,
     ) -> None:
         result: ServiceOperationResult = payload  # type: ignore[assignment]
@@ -1209,13 +1258,7 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         if result.command_results:
             command = result.command_results[-1]
             text = command.stdout or command.stderr or command.error
-        follow_spec = None
-        if definition.service_type is ServiceType.COMPOSE:
-            try:
-                follow_spec = controller.follow_logs_spec(definition.service_id)
-            except ValueError:
-                follow_spec = None
-        dialog = ServiceLogDialog(definition.display_name, text, follow_spec, self)
+        dialog = ServiceLogDialog(definition.display_name, text, self)
         dialog.exec()
 
     def _service_details(self, service_id: str) -> None:
@@ -1236,6 +1279,8 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             f"Configuration variables: {', '.join(definition.configuration_requirements) or 'none'}",
             f"Documentation: {definition.documentation_reference or 'n/a'}",
         ]
+        if definition.technology:
+            lines.insert(1, f"Technology: {definition.technology}")
         if snapshot:
             lines.extend(("", f"Current status: {status_text(snapshot.status)}", snapshot.explanation, snapshot.details))
         box = QtWidgets.QMessageBox(self)
@@ -1287,14 +1332,14 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
             return
         self._start_task(
             f"{action.title()} {group.display_name}",
-            lambda: ServiceController(self._active_repository).execute_group(group_id, action, confirmed=True),
+            lambda cancel: controller.execute_group(group_id, action, confirmed=True, cancel_event=cancel),
             self._service_operation_completed,
         )
 
     def _start_task(
         self,
         label: str,
-        function: Callable[[], object],
+        function: Callable[[Event], object],
         callback: Callable[[object], None],
     ) -> None:
         if self._task_thread is not None:
@@ -1317,11 +1362,13 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
 
     @QtCore.Slot(object)
     def _task_completed(self, result: object) -> None:
-        if self._task_callback:
+        if self._task_callback and not self._closing:
             self._task_callback(result)
 
     @QtCore.Slot(str)
     def _task_failed(self, message: str) -> None:
+        if self._closing:
+            return
         QtWidgets.QMessageBox.critical(self, "Operation failed", sanitize_text(message))
 
     @QtCore.Slot()
@@ -1331,6 +1378,8 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         self._task_callback = None
         self._set_busy(False)
         self.statusBar().clearMessage()
+        if self._closing:
+            self.close()
 
     def _busy(self) -> bool:
         return bool(
@@ -1340,6 +1389,9 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         )
 
     def _set_busy(self, busy: bool) -> None:
+        if hasattr(self, "cancel_operation"):
+            self.cancel_operation.setVisible(busy)
+            self.cancel_operation.setEnabled(busy)
         if hasattr(self, "repository_selector"):
             self.repository_selector.setEnabled(not busy)
         if hasattr(self, "repository_edit"):
@@ -1391,6 +1443,8 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
     def _update_action_required(self) -> None:
         if not hasattr(self, "action_required_list"):
             return
+        current = self.action_required_list.currentItem()
+        selected_title = current.text(1) if current else None
         self.action_required_list.clear()
         items = action_required_items(
             self._active_repository,
@@ -1402,20 +1456,29 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
                     finding.level.value.title(),
                     finding.title,
                     finding.affected_feature,
-                    finding.next_step,
                 ]
             )
             item.setToolTip(1, finding.reason)
-            item.setToolTip(3, finding.documentation_reference)
+            item.setData(1, QtCore.Qt.ItemDataRole.UserRole, finding.next_step)
+            item.setToolTip(2, finding.documentation_reference)
             if finding.level is AttentionLevel.BLOCKING:
                 status = ServiceStatus.BLOCKED
             elif finding.level in {AttentionLevel.REQUIRED, AttentionLevel.RECOMMENDED}:
                 status = ServiceStatus.DEGRADED
             else:
                 status = ServiceStatus.OPTIONAL
-            dark = self.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128
-            item.setForeground(0, QtGui.QBrush(QtGui.QColor(status_presentation(status, dark=dark).light_color)))
+            priority = status_presentation(status, dark=self._dark)
+            item.setForeground(0, QtGui.QBrush(QtGui.QColor(priority.light_color)))
             self.action_required_list.addTopLevelItem(item)
+            if finding.title == selected_title:
+                self.action_required_list.setCurrentItem(item)
+        if self.action_required_list.currentItem() is None:
+            self.action_required_list.setCurrentItem(self.action_required_list.topLevelItem(0))
+
+    def _show_action_required_detail(self, current: QtWidgets.QTreeWidgetItem | None) -> None:
+        next_step = current.data(1, QtCore.Qt.ItemDataRole.UserRole) if current else ""
+        self.action_required_detail.setText(f"Next step — {next_step}" if next_step else "")
+        self.action_required_detail.setVisible(bool(next_step))
 
     def _run_safe_action(self, action_id: str) -> None:
         if not self._active_repository:
@@ -1451,49 +1514,6 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         path = self._active_repository / "docs" / "ENVIRONMENT_VARIABLES.md"
         QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.fspath(path)))
 
-    def _runtime_action(self, action: str) -> None:
-        if not self._active_repository:
-            QtWidgets.QMessageBox.warning(self, "Repository required", "Select a valid TalkingSlides repository.")
-            return
-        manager = RuntimeManager(self._active_repository)
-        profile = self._selected_profile()
-        preview = manager.preview(action, profile, self.no_frontend.isChecked())
-        confirmed = action not in {"start", "stop"}
-        if not confirmed:
-            confirmed = (
-                QtWidgets.QMessageBox.question(
-                    self,
-                    f"Confirm runtime {action}",
-                    f"The assistant will run:\n\n{preview}\n\nContinue?",
-                    QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
-                    QtWidgets.QMessageBox.StandardButton.No,
-                )
-                == QtWidgets.QMessageBox.StandardButton.Yes
-            )
-        avatar_ack = action != "start" or profile is not Profile.AVATAR
-        if action == "start" and profile is Profile.AVATAR and confirmed:
-            avatar_ack = (
-                QtWidgets.QMessageBox.warning(
-                    self,
-                    "Avatar queue risk",
-                    "Starting avatar services can consume real queued avatar work.",
-                    QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
-                    QtWidgets.QMessageBox.StandardButton.No,
-                )
-                == QtWidgets.QMessageBox.StandardButton.Yes
-            )
-        result = manager.execute(
-            action,
-            profile,
-            no_frontend=self.no_frontend.isChecked(),
-            confirmed=confirmed,
-            allow_avatar_queue_risk=avatar_ack,
-        )
-        lines = [f"Command: {result.preview}", result.error]
-        if result.result:
-            lines.extend((result.result.stdout, result.result.stderr, f"Exit code: {result.result.exit_code}"))
-        self.service_operation_output.setPlainText(sanitize_text("\n".join(filter(None, lines))))
-
     def _export_report(self, report_format: str) -> None:
         if not self._last_run:
             QtWidgets.QMessageBox.information(self, "No report", "Run Quick Check or Full Check first.")
@@ -1513,33 +1533,63 @@ class SetupAssistantWindow(QtWidgets.QMainWindow):
         if self._last_run:
             QtWidgets.QApplication.clipboard().setText(render_text(self._last_run))
 
+    def _cancel_operation(self) -> None:
+        for worker in (self._worker, self._task_worker, self._clone_worker):
+            if worker:
+                worker.cancel_event.set()
+        self.cancel_operation.setEnabled(False)
+        self.statusBar().showMessage("Cancellation requested. Refresh to verify service state.")
+
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:
+        if self._thread or self._task_thread or self._clone_thread:
+            event.ignore()
+            self._closing = True
+            self.service_refresh_timer.stop()
+            self._cancel_operation()
+            return
+        super().closeEvent(event)
+
+    def _change_theme(self, theme: str) -> None:
+        self._settings.setValue("appearance", theme.lower())
+        self._dark = theme == "Dark" or (theme == "System" and QtWidgets.QApplication.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128)
+        self._set_styles()
+        self._validate_repository()
+        self._update_action_required()
+        if self._last_run:
+            self._render_results(self._last_run)
+        for card in self.service_cards.values():
+            if card["snapshot"]:
+                self._update_service_card(card["snapshot"])
+
     def _set_styles(self) -> None:
-        dark = self.palette().color(QtGui.QPalette.ColorRole.Window).lightness() < 128
+        dark = self._dark
         surface = "#20242c" if dark else "#ffffff"
-        navigation = "#151922" if dark else "#eef2f7"
+        navigation = "#151922" if dark else "#f5f2fb"
         text = "#f4f6fa" if dark else "#172033"
         muted = "#aab3c2" if dark else "#5e697a"
         border = "#454d5c" if dark else "#c7d0dd"
         self.setStyleSheet(
             f"""
             QWidget {{ color: {text}; font-size: 14px; }}
+            QDialog, QMenu, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {surface}; }}
+            QLineEdit, QPlainTextEdit, QTextBrowser, QTreeWidget, QComboBox, QHeaderView::section {{ background: {surface}; }}
             QMainWindow, QStackedWidget {{ background: {surface}; }}
             QFrame#appHeader {{ background: {navigation}; border-bottom: 1px solid {border}; }}
             QLabel#headerTitle {{ font-size: 17px; font-weight: 700; }}
             QListWidget#navigation {{ background: {navigation}; border: 0; padding: 18px 8px; }}
             QListWidget#navigation::item {{ padding: 12px 14px; margin: 2px 0; border-radius: 7px; }}
-            QListWidget#navigation::item:selected {{ background: #246bfd; color: white; }}
+            QListWidget#navigation::item:selected {{ background: #6845b8; color: white; }}
             QLabel#pageTitle {{ font-size: 26px; font-weight: 700; }}
             QLabel#pageSubtitle {{ color: {muted}; font-size: 13px; }}
             QLabel#hero {{ font-size: 38px; font-weight: 700; margin-top: 10px; }}
             QLabel#infoCard {{ background: {navigation}; border: 1px solid {border}; border-radius: 8px; padding: 12px; }}
             QFrame#serviceCard {{ border: 1px solid {border}; border-radius: 8px; padding: 8px; }}
             QLabel#serviceName {{ font-size: 17px; font-weight: 700; }}
-            QPushButton {{ min-height: 32px; padding: 3px 12px; border: 1px solid {border}; border-radius: 6px; }}
-            QPushButton:hover {{ border-color: #246bfd; }}
-            QPushButton:focus {{ border: 2px solid #246bfd; }}
+            QPushButton, QToolButton {{ background: {surface}; min-height: 32px; padding: 3px 12px; border: 1px solid {border}; border-radius: 6px; }}
+            QPushButton:hover, QToolButton:hover {{ border-color: #6845b8; }}
+            QPushButton:focus, QToolButton:focus {{ border: 2px solid #6845b8; }}
             QPushButton:disabled {{ color: {muted}; }}
-            QPushButton#primaryButton {{ background: #246bfd; color: white; border-color: #246bfd; }}
+            QPushButton#primaryButton {{ background: #6845b8; color: white; border-color: #6845b8; }}
             QLineEdit, QPlainTextEdit, QTextBrowser, QTreeWidget, QComboBox {{
                 border: 1px solid {border}; border-radius: 6px; padding: 5px;
             }}

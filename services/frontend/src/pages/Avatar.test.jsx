@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const apiMocks = vi.hoisted(() => ({
+  fetchAuthenticatedAssetBlobUrl: vi.fn(),
   fetchAvatarPreviewStatus: vi.fn(),
   fetchAvatarProfile: vi.fn(),
   fetchVoiceSample: vi.fn(),
@@ -78,6 +79,7 @@ describe('Avatar page', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    apiMocks.fetchAuthenticatedAssetBlobUrl.mockResolvedValue('blob:avatar-preview');
     apiMocks.fetchAvatarProfile.mockResolvedValue(profilePayload());
     apiMocks.updateAvatarProfile.mockResolvedValue({ status: 'updated' });
     apiMocks.uploadAvatarImage.mockResolvedValue({ status: 'uploaded' });
@@ -210,6 +212,8 @@ describe('Avatar page', () => {
     });
     await flush();
 
+    expect(apiMocks.fetchAuthenticatedAssetBlobUrl).toHaveBeenCalledWith('/api/v1/users/42/avatar/preview/media/');
+    expect(host.querySelector('[data-testid="avatar-setup-panel"] video')?.getAttribute('src')).toBe('blob:avatar-preview');
     expect(host.querySelector('[data-testid="avatar-quality-report"]')).toBeTruthy();
     expect(host.textContent).toContain('Render quality');
     expect(host.textContent).toContain('Review recommended');

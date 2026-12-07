@@ -22,7 +22,7 @@ django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
 from django.utils import timezone  # noqa: E402
-from rest_framework.test import APIClient  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractClient as APIClient  # noqa: E402
 
 from ai_agents import views as moderation_views  # noqa: E402
 from ai_agents.models import AdminReviewRequest, AgentFinding, AgentRun  # noqa: E402
@@ -450,7 +450,7 @@ def test_owner_can_request_admin_review_for_revision_required_project():
 def test_duplicate_open_admin_review_request_is_rejected():
     owner = _make_user("mod_api_duplicate_review_owner")
     project = _make_project(owner, moderation_status="revision_required")
-    AdminReviewRequest.objects.create(project=project, requested_by=owner, status="open")
+    AdminReviewRequest.objects.create(project=project, requested_by=owner, status="open", draft_revision=project.draft_revision)
 
     response = _client(owner).post(_review_url(project), {"message": "Please review."}, format="json")
 

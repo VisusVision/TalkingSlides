@@ -36,7 +36,7 @@ if ($WithWorker) {
 }
 
 $services = New-Object System.Collections.Generic.List[string]
-foreach ($service in @("postgres", "redis", "minio", "api", "frontend")) {
+foreach ($service in @("postgres", "redis", "api", "frontend")) {
     $services.Add($service) | Out-Null
 }
 if ($WithTts) {
@@ -49,39 +49,31 @@ if ($WithAvatar) {
     $services.Add("worker-avatar") | Out-Null
 }
 
-$composeArgs = @("compose", "-f", $ComposeFile, "up", "-d")
-if ($Build) {
-    $composeArgs += "--build"
+$venvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+$python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else {
+    (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
-$composeArgs += $services.ToArray()
-
-Write-Host "Starting services:"
 foreach ($service in $services) {
-    Write-Host "- $service"
+    if ($Build -and $service -in @("api", "tts_service", "worker", "worker-avatar")) {
+        & $python -m tools.setup_assistant service build $service --repository "$RepoRoot" --confirm
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 }
-
-& docker @composeArgs
-if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
+foreach ($service in $services) {
+    $argsForService = @("start", $service, "--repository", "$RepoRoot", "--confirm")
+    if ($service -eq "worker-avatar") { $argsForService += "--allow-avatar-queue-risk" }
+    & $python -m tools.setup_assistant service @argsForService
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 Write-Host ""
-Write-Host "Service URLs:"
+Write-Host "Configured service URLs (check readiness in Setup Assistant):"
 Write-Host "- Frontend:      http://localhost:3000"
 Write-Host "- API:           http://localhost:8000"
 Write-Host "- API readiness: http://localhost:8000/api/v1/ready/"
 if ($WithTts) {
     Write-Host "- TTS:           http://localhost:8001"
 }
-Write-Host "- MinIO console: http://localhost:9001"
 Write-Host ""
-Write-Host "Useful commands:"
-Write-Host "  docker compose -f infra\docker-compose.yml ps"
-Write-Host "  docker compose -f infra\docker-compose.yml logs -f api"
-Write-Host "  docker compose -f infra\docker-compose.yml logs -f frontend"
-if ($WithWorker) {
-    Write-Host "  docker compose -f infra\docker-compose.yml logs -f worker"
-}
-if ($WithAvatar) {
-    Write-Host "  docker compose -f infra\docker-compose.yml logs -f worker-avatar"
-}
+Write-Host "Use Setup Assistant > Service Control to refresh status and view logs."
+exit 0

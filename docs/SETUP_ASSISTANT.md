@@ -1,6 +1,6 @@
 # TalkingSlides Setup Assistant
 
-TalkingSlides Setup Assistant is the cross-platform repository onboarding, diagnostics, configuration, and local service-control application for TalkingSlides. The released version is `setup-assistant-v0.1.0`; source builds on `developer` identify as `0.2.0-dev` until a future `setup-assistant-v0.2.0` release is created.
+TalkingSlides Setup Assistant checks prerequisites, connects a checkout, and controls its local services. See [Install TalkingSlides](INSTALL.md) to choose a platform and verify the package.
 
 ## Architecture
 
@@ -32,11 +32,11 @@ The assistant diagnoses prerequisites but never installs Docker, Git, Ollama, GP
 
 ## Release Downloads and Source Usage
 
-The published v0.1.0 release files remain:
+The published v0.2.0 release files are:
 
-- `TalkingSlides-Setup-0.1.0-windows-x64.exe`
-- `talkingslides-setup-cli-0.1.0-windows-x64.exe`
-- `TalkingSlides-Setup-0.1.0-linux-x64.tar.gz`
+- `TalkingSlides-Setup-0.2.0-windows-x64.exe`
+- `talkingslides-setup-cli-0.2.0-windows-x64.exe`
+- `TalkingSlides-Setup-0.2.0-linux-x64.tar.gz`
 - `SHA256SUMS.txt`
 
 Source commands:
@@ -65,7 +65,7 @@ When no saved valid repository exists, the Repository page offers:
 3. **Clone TalkingSlides** from the centrally configured public URL.
 4. **Continue with system checks only** without selecting a repository.
 
-The page displays the candidate path, validation state, and every missing marker. A folder is valid only when all of these project markers have the expected file/directory type:
+The page displays the candidate path, validation state, and missing markers. The project layout checks use these paths:
 
 - `infra/docker-compose.yml`
 - `scripts/windows-runtime.ps1`
@@ -73,7 +73,7 @@ The page displays the candidate path, validation state, and every missing marker
 - `services/api`
 - `services/frontend`
 
-Folder name alone is never trusted. Git metadata is reported when present but is not mandatory for a source archive. Paths are canonicalized without shell interpolation and support spaces, Unicode, frozen executables, portable installations, and working directories outside the checkout.
+Automatic candidates require the public TalkingSlides origin. A local source archive or developer checkout can be selected explicitly using the complete layout. The public checkout may omit the runtime wrapper and assistant source because it provides the Compose service layout directly. Paths support spaces and Unicode. The assistant refuses symlinks, junctions and reparse points for service and clone operations.
 
 The header always shows repository mode or system-only mode. It also provides a recent-repository selector and a route back to onboarding.
 
@@ -96,25 +96,24 @@ The default public URL is:
 https://github.com/VisusVision/TalkingSlides.git
 ```
 
-The repository's public default branch is `main`, so `main` is the user-facing default ref. Developers can override the central defaults with `TALKINGSLIDES_CLONE_URL` and `TALKINGSLIDES_CLONE_REF`, or edit the advanced ref field.
+Public `main` is the default distribution branch. An advanced branch field and the CLI `--developer-branch` option select a branch in the same public repository. The assistant accepts only the public HTTPS repository for new clones.
 
 Before cloning, the assistant:
 
 - requires an installed Git executable and gives manual installation guidance if absent;
 - rejects URLs containing embedded credentials;
 - verifies that the destination parent exists and is writable;
-- rejects a non-empty incompatible destination;
-- activates an already-compatible checkout instead of overwriting it;
-- shows the sanitized URL, canonical destination, selected ref, operation explanation, and argv preview;
+- refuses an occupied destination;
+- shows the sanitized URL, destination, selected branch and operation explanation;
 - requires confirmation.
 
 Git is launched without a shell:
 
 ```text
-git clone --progress --branch <ref> --single-branch <url> <destination>
+talkingslides-setup-cli clone "C:\path\to\new\TalkingSlides" --confirm
 ```
 
-Stdout and stderr stay separate, progress is streamed into a bounded view, cancellation is supported, and the native exit code is retained. On failure or cancellation, only a new incomplete destination created by that attempt is removed. A pre-existing directory is never deleted. Successful output must pass the full repository validation before automatic activation.
+Choose a new folder under an existing local directory. The assistant downloads into a unique sibling staging directory, verifies the origin, branch, tracking commit and layout, and moves the checkout into place only if the destination is still absent. Failed and cancelled operations retain their staging directory for diagnosis. Choose the existing checkout through Repository if the folder is already populated.
 
 ## System-Only Diagnostics
 
@@ -131,8 +130,8 @@ talkingslides-setup report --system-only --format json
 
 1. **Overview**: active mode, quick/full checks, high-level safety statement, and Action Required list.
 2. **Repository**: detected/existing/clone/system-only onboarding.
-3. **Requirements**: host and optional-integration readiness summary.
-4. **System Diagnostics**: grouped results, progress, details, remediation, and safe commands.
+3. **Prerequisites**: host and optional-integration readiness summary.
+4. **Health Center**: grouped results, details, and steps to resolve failed checks.
 5. **Services**: filtered service cards, refresh, automatic refresh, individual actions, and runtime groups.
 6. **Configuration**: variable name/presence/format/requirement/feature only.
 7. **Report**: sanitized JSON, Markdown, and text export.
@@ -160,14 +159,14 @@ The declarative registry describes stable ID, display name, category, service ty
 Discovered Compose services are:
 
 - Core: `api`, `frontend`
-- Data: `postgres`, `redis`, `minio`
+- Data: `postgres`, `redis`. MinIO is an optional, individually controlled S3 service.
 - Media/TTS: `tts_service`, `worker`
 - Optional integrations: `worker-avatar`, `libretranslate`
 - Host application: Ollama
 - External HTTP dependency: optional translation API configuration
 - Configuration-only dependency: optional Google OAuth configuration
 
-Compose profiles are discovered from `infra/docker-compose.yml`: `avatar` and `translation`. User-facing groups are exposed only when `scripts/windows-runtime.ps1` declares them and their services exist:
+Compose profiles are discovered from `infra/docker-compose.yml`: `avatar` and `translation`. Groups appear when the selected checkout declares every service in that group:
 
 - Core
 - Media / TTS
@@ -175,7 +174,7 @@ Compose profiles are discovered from `infra/docker-compose.yml`: `avatar` and `t
 - Avatar
 - Full supported environment
 
-Every group lists included services, prerequisites, resource impact, and start/stop actions. Windows group operations reuse `scripts/windows-runtime.ps1`. Optional avatar/full groups warn about GPU/resource use and queued avatar work.
+Every group lists included services, prerequisites, resource impact, and start/stop actions. Group and individual operations use the same Compose project and ownership checks. Optional avatar/full groups warn about GPU use and queued avatar work.
 
 Service refresh and operations run outside the GUI thread. A service cannot run conflicting operations concurrently, and repository selection is locked during an active repository/service operation.
 
@@ -184,14 +183,26 @@ Service refresh and operations run outside the GUI thread. A service cannot run 
 Individual actions always use the selected checkout's exact Compose file and project directory. Start is equivalent to:
 
 ```text
-docker compose -f <repo>/infra/docker-compose.yml --project-directory <repo> up -d --no-build --pull never <service>
+talkingslides-setup-cli service start redis --repository "C:\path\to\TalkingSlides" --confirm
 ```
 
-Restart is an explicit `stop` followed by the same guarded `up`. The assistant never runs `down -v`, volume removal, prune, image deletion, implicit build, or implicit pull.
+The assistant uses a stable project name derived from the canonical checkout path, the local Docker default context, and the exact Compose file and environment file under `infra`. It verifies labels on existing containers, volumes and networks. Stop and log retrieval target verified container IDs. Restart combines verified Stop and guarded Start. Start preserves existing containers with `--no-recreate`. The assistant never runs `down -v`, volume removal, prune, image deletion, implicit build, or implicit pull.
 
 If the image is absent, Start reports `Image unavailable`. If a local image must be built, it reports `Build required`. Pull image and Build image are separate confirmation dialogs with network/resource warnings.
 
 Every mutation shows the exact command and affected service(s), requires confirmation, and displays native exit codes plus sanitized stdout/stderr.
+
+### Preparing public main for the first start
+
+Select the TalkingSlides checkout you intend to start. Create `infra/.env` from its template and replace the Django, media, and PostgreSQL placeholders with distinct local secrets. Filesystem Core uses the checkout's `storage_local` directory and needs no S3 credentials.
+
+On checkouts with the G1-I3 Compose correction, Core selects PostgreSQL, Redis, API, and frontend. At public commit `a15421a912af94f261d6e11dd5299f8eb3eea914`, the Compose dependency still starts MinIO and blocks a fresh install when its image cannot be obtained. See the [G1-I2 acceptance report](release_prep/G1_I2_CLEAN_HOST_ACCEPTANCE_REPORT.md).
+
+Use explicit **Pull image** actions for PostgreSQL (`postgres:16-alpine`), Redis (`redis:7-alpine`), and frontend (`node:20-alpine`). **Build image** prepares API from `python:3.11-slim`, system packages, and Python dependencies. The frontend runs `npm install` on start. Review these network and disk requirements before provisioning. Start Core after the pulls and build succeed.
+
+The default host ports are 3000, 8000, 5432, and 6379. To use a parallel checkout, place an explicit override at `infra/docker-compose.setup-assistant.yml` before starting its containers. With Compose 2.24.4 or newer, use `ports: !override` to replace the mappings and update the frontend's `VITE_API_BASE_URL` plus API public URL and origin settings. The assistant uses the declared base file and this named override, verifies the checkout and resource ownership, and uses the selected containers' published ports for readiness. Open Studio opens the selected frontend's `/studio` route when both Studio and its API respond. The API keeps Django's collected static files in the project-owned `api_staticfiles` volume. When changing the file list, stop the existing project with its original configuration first and follow normal Compose recreation procedures.
+
+For adapter tests, provision an approved S3 endpoint and existing bucket separately. `STORAGE_BACKEND=s3` requires a successful bucket access check before the local Compose API starts. The legacy bundled MinIO declaration requires the explicit `s3` Compose profile or an individual MinIO service action. The historical image needs independent availability and provenance review before use.
 
 ## Service Logs
 
@@ -200,9 +211,8 @@ Compose logs use timestamps, no color, and a bounded tail of at most 500 retaine
 - Copy
 - Save sanitized logs
 - Clear display
-- Start/stop live follow
 
-Clear affects only the displayed text. It never deletes Docker logs. Live follow uses an argv-only `QProcess` and stops when requested or when the dialog closes.
+Clear affects only the displayed text. Close and reopen Logs to fetch a fresh bounded snapshot.
 
 ## Host-Side Ollama
 
@@ -230,7 +240,7 @@ Environment inspection exposes only:
 - required or optional;
 - affected feature.
 
-Values never appear in models, widgets, reports, logs, or command previews. Secret-like output, authorization material, URL credentials, and assignments are redacted.
+Configuration checks display names and readiness. Diagnostic and log output redacts recognizable secret assignments, authorization values and URL credentials. Scoped Compose commands also redact secret values read from the selected configuration. Review exported logs before sharing them.
 
 `infra/.env` can be created from `infra/.env.example` only after a preview and confirmation and only when the target does not exist. Existing files are never overwritten. The assistant does not invent credentials or treat placeholder secrets as valid.
 
@@ -260,6 +270,8 @@ Generated `build/`, `dist/`, executable, archive, report, environment, model, me
 QT_QPA_PLATFORM=offscreen
 ```
 
+For a private folder-based Windows qualification build, set `SETUP_ASSISTANT_ONEDIR=1`, a distinct prerelease `SETUP_ASSISTANT_VERSION`, and unused `SETUP_ASSISTANT_DIST_DIR` and `SETUP_ASSISTANT_WORK_DIR` paths before invoking the same build script. Keep each executable with its own `_internal` directory. The regular release packaging workflow continues to use the default one-file layout. Folder-based builds require a separate distribution review.
+
 ## Limitations
 
 - Ollama model download execution is guidance-only in v0.2 development.
@@ -270,4 +282,4 @@ QT_QPA_PLATFORM=offscreen
 
 ## Legacy Compatibility
 
-The existing `windows-preflight.ps1`, `windows-runtime.ps1`, `windows-runtime-health.ps1`, `windows-doctor.ps1`, `VISUS-VidLab.bat`, and `scripts/visus-launcher.ps1` remain available. Setup Assistant reuses their supported contracts and does not modify their destructive-data safeguards.
+The existing `windows-runtime.ps1` is a separate legacy tool for previously provisioned environments. The assistant manages its checkout-scoped project through the shared GUI and CLI service controls. `install-dev.bat` prepares source dependencies, `VISUS-VidLab.bat` opens the assistant, and `windows-dev-start.ps1` and `windows-dev-stop.ps1` use the assistant's checkout-scoped service commands.

@@ -8,6 +8,8 @@ __pycache__/
 .env.local
 venv/
 .venv/
+.g1-venv/
+.g1-runtime/
 node_modules/
 .git
 .gitignore

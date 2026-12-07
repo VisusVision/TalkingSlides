@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import os
-import platform
 from dataclasses import dataclass
 from pathlib import Path
 
+from .compose import ComposeProject
+from .services import discover_compose_services
 from .models import Profile
-from .runner import CommandResult, CommandRunner, CommandSpec
+from .runner import CommandResult, CommandRunner
 
 PROFILE_SERVICES = {
-    Profile.CORE: ("postgres", "redis", "minio", "api", "frontend"),
-    Profile.TTS: ("postgres", "redis", "minio", "api", "tts_service", "worker", "frontend"),
-    Profile.AVATAR: ("postgres", "redis", "minio", "api", "tts_service", "worker", "worker-avatar", "frontend"),
+    Profile.CORE: ("postgres", "redis", "api", "frontend"),
+    Profile.TTS: ("postgres", "redis", "api", "tts_service", "worker", "frontend"),
+    Profile.AVATAR: ("postgres", "redis", "api", "tts_service", "worker", "worker-avatar", "frontend"),
 }
 
 
@@ -35,44 +36,27 @@ class RuntimeManager:
         self.runner = runner or CommandRunner()
 
     def _command(self, action: str, profile: Profile, no_frontend: bool) -> tuple[str, ...]:
-        if platform.system() == "Windows":
-            script = self.repository / "scripts" / "windows-runtime.ps1"
-            argv = [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                os.fspath(script),
-                "-Profile",
-                profile.value,
-            ]
-            if action == "status":
-                argv.append("-Status")
-            elif action == "stop":
-                argv.append("-Stop")
-            elif action == "health":
-                argv.append("-HealthOnly")
-            if no_frontend:
-                argv.append("-NoFrontend")
-            return tuple(argv)
-
-        compose_file = self.repository / "infra" / "docker-compose.yml"
-        argv = ["docker", "compose", "-f", os.fspath(compose_file)]
-        if profile is Profile.AVATAR:
-            argv.extend(("--profile", "avatar"))
-        services = [service for service in PROFILE_SERVICES[profile] if not (no_frontend and service == "frontend")]
+        argv, services = self._selection(profile, no_frontend)
         if action == "start":
-            argv.extend(("up", "-d", "--no-build", "--pull", "never", *services))
+            argv.extend(("up", "-d", "--no-build", "--pull", "never", "--no-recreate", *services))
         elif action == "stop":
             argv.extend(("stop", *services))
         elif action == "status":
-            argv.extend(("ps", "--format", "json", *services))
+            argv.extend(("ps", "--all", "--no-trunc", "--format", "json", *services))
         elif action == "health":
-            argv.extend(("ps", "--format", "json", *services))
+            argv.extend(("ps", "--all", "--no-trunc", "--format", "json", *services))
         else:
             raise ValueError(f"Unsupported runtime action: {action}")
         return tuple(argv)
+
+    def _selection(self, profile: Profile, no_frontend: bool):
+        base = ComposeProject(self.repository).base()
+        if profile is Profile.AVATAR:
+            base.extend(("--profile", "avatar"))
+        services = tuple(service for service in PROFILE_SERVICES[profile] if not (no_frontend and service == "frontend"))
+        if not set(services) <= discover_compose_services(self.repository).keys():
+            raise ValueError("The selected checkout does not support this service profile.")
+        return base, services
 
     def preview(self, action: str, profile: Profile, no_frontend: bool = False) -> str:
         result = CommandResult(self._command(action, profile, no_frontend), os.fspath(self.repository), None, "", "", 0)
@@ -89,8 +73,12 @@ class RuntimeManager:
         no_frontend: bool = False,
         confirmed: bool = False,
         allow_avatar_queue_risk: bool = False,
+        cancel_event=None,
     ) -> RuntimeActionResult:
-        preview = self.preview(action, profile, no_frontend)
+        try:
+            preview = self.preview(action, profile, no_frontend)
+        except (OSError, ValueError) as exc:
+            return RuntimeActionResult(action, profile, False, "", error=str(exc))
         mutating = action in {"start", "stop"}
         if mutating and not confirmed:
             return RuntimeActionResult(action, profile, False, preview, error="Explicit confirmation is required.")
@@ -102,7 +90,9 @@ class RuntimeManager:
                 preview,
                 error="Avatar start requires explicit acknowledgement that queued avatar work may be consumed.",
             )
-        command = self._command(action, profile, no_frontend)
-        timeout = 120 if mutating else 20
-        result = self.runner.run(CommandSpec.create(command, cwd=self.repository, timeout_seconds=timeout))
+        try:
+            base, services = self._selection(profile, no_frontend)
+            result = ComposeProject(self.repository).execute(self.runner, base, action, services, cancel_event)
+        except (OSError, ValueError) as exc:
+            return RuntimeActionResult(action, profile, False, preview, error=str(exc))
         return RuntimeActionResult(action, profile, True, preview, result=result)

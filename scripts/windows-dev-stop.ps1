@@ -6,35 +6,22 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$ComposeFile = Join-Path $RepoRoot "infra\docker-compose.yml"
 
-function Test-CommandAvailable {
-    param([string]$Name)
-    return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+if ($RemoveVolumes -or $Force) {
+    throw "This shortcut only stops services and preserves volumes. Use a separately reviewed data-maintenance procedure."
 }
 
-Set-Location $RepoRoot
-
-if (-not (Test-CommandAvailable "docker")) {
-    throw "Docker was not found. Install/start Docker Desktop first."
+$venvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+$python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else {
+    (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
-
-$composeArgs = @("compose", "-f", $ComposeFile, "down")
-
-if ($RemoveVolumes) {
-    if (-not $Force) {
-        Write-Warning "This will remove Docker Compose volumes for Postgres, Redis, and MinIO."
-        Write-Warning "Local database and object-store data in those volumes will be deleted."
-        $answer = Read-Host "Type REMOVE to continue"
-        if ($answer -ne "REMOVE") {
-            Write-Host "Cancelled. Stopping containers without removing volumes."
-        } else {
-            $composeArgs += "-v"
-        }
-    } else {
-        $composeArgs += "-v"
+Push-Location $RepoRoot
+try {
+    foreach ($service in @("frontend", "worker-avatar", "worker", "tts_service", "api", "libretranslate", "minio", "redis", "postgres")) {
+        & $python -m tools.setup_assistant service stop $service --repository "$RepoRoot" --confirm
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
+} finally {
+    Pop-Location
 }
-
-& docker @composeArgs
-exit $LASTEXITCODE
+exit 0

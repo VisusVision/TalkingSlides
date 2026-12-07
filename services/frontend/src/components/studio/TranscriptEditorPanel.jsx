@@ -1,3 +1,4 @@
+import { useI18n } from '../../i18n/I18nProvider';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -474,11 +475,12 @@ function readLocalTranscriptDraft(scope, projectId) {
   return readHistoryTranscriptDraft(key, projectId);
 }
 
-function writeLocalTranscriptDraft(scope, projectId, pages) {
+function writeLocalTranscriptDraft(scope, projectId, pages, baseRevision) {
   if (typeof window === 'undefined' || !projectId) return;
   const key = localTranscriptDraftKey(scope, projectId);
   const draft = {
-    version: 1,
+    version: 2,
+    baseRevision,
     pages: normalizePages(pages).map(buildPayloadPage),
     updatedAt: Date.now(),
   };
@@ -586,15 +588,19 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
   moderationPageWarnings = {},
   focusMode = false,
   showLocalActions = true,
+  scrollContainerRef,
   readOnly = false,
   onSelectPage,
   onPagesUpdated,
+  getDraftRevision,
+  onDraftConflict,
   onProjectRefresh,
   onModerationUpdated,
   onDraftStatusChange,
   onJobStatusChange,
   onDirtyChange,
 }, ref) {
+  const { t, formatNumber } = useI18n();
   const [draftPages, setDraftPages] = useState([]);
   const [saving, setSaving] = useState(false);
   const [rerendering, setRerendering] = useState(false);
@@ -664,7 +670,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
   }, [project?.id, sourcePages]);
 
   useEffect(() => {
-    if (readOnly || !project?.id) {
+    if (readOnly || !project?.id || loading || !sourcePages.length) {
       setPendingLocalDraft(null);
       return;
     }
@@ -691,7 +697,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
     return () => {
       cancelled = true;
     };
-  }, [localDraftScope, project?.id, readOnly, sourcePages]);
+  }, [loading, localDraftScope, project?.id, readOnly, sourcePages]);
 
   const dirtyPageIndexes = useMemo(() => {
     const dirty = new Set();
@@ -720,18 +726,16 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
   useEffect(() => {
     if (readOnly || !project?.id) return;
     if (isDirty) {
-      writeLocalTranscriptDraft(localDraftScope, project.id, draftPages);
-    } else {
-      clearLocalTranscriptDraft(localDraftScope, project.id);
+      writeLocalTranscriptDraft(localDraftScope, project.id, draftPages, getDraftRevision?.(project.id));
     }
-  }, [draftPages, isDirty, localDraftScope, project?.id, readOnly]);
+  }, [draftPages, getDraftRevision, isDirty, localDraftScope, project?.id, readOnly]);
 
   useEffect(() => {
     if (readOnly || !project?.id) return undefined;
     const persistBeforeUnload = () => {
       const currentPages = draftPagesRef.current;
       if (!editablePagesMatch(currentPages, sourcePages)) {
-        writeLocalTranscriptDraft(localDraftScope, project.id, currentPages);
+        writeLocalTranscriptDraft(localDraftScope, project.id, currentPages, getDraftRevision?.(project.id));
       }
     };
     window.addEventListener('pagehide', persistBeforeUnload);
@@ -740,7 +744,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
       window.removeEventListener('pagehide', persistBeforeUnload);
       window.removeEventListener('beforeunload', persistBeforeUnload);
     };
-  }, [localDraftScope, project?.id, readOnly, sourcePages]);
+  }, [getDraftRevision, localDraftScope, project?.id, readOnly, sourcePages]);
 
   const draftStatusByKey = useMemo(() => {
     return draftPages.reduce((acc, page, index) => {
@@ -762,12 +766,25 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
   }, [draftStatusByKey, onDraftStatusChange]);
 
   useEffect(() => {
-    if (!activePageKey) return;
     const node = pageRefs.current[activePageKey];
-    if (node) {
+    if (!node) return;
+    if (!scrollContainerRef) {
       node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return;
     }
-  }, [activePageKey]);
+    // Studio owns the inspector viewport. Do not move the document or the canvas.
+    const viewport = scrollContainerRef.current;
+    if (!viewport?.clientHeight || viewport.scrollHeight <= viewport.clientHeight || !node.getClientRects().length) return;
+    if (selectedDraftIndex <= 0) {
+      viewport.scrollTop = 0;
+      return;
+    }
+    const bounds = viewport.getBoundingClientRect();
+    const scene = node.getBoundingClientRect();
+    if (scene.top < bounds.top || scene.bottom > bounds.bottom) {
+      viewport.scrollTop += scene.top - bounds.top;
+    }
+  }, [activePageKey, scrollContainerRef, selectedDraftIndex]);
 
   useEffect(() => {
     onJobStatusChange?.(jobStatus);
@@ -890,15 +907,18 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
     setAiAppliedDraftsByPageKey({});
   }, [localDraftScope, pages, project?.id]);
 
+  const canRestoreLocalDraft = Number.isSafeInteger(pendingLocalDraft?.baseRevision)
+    && pendingLocalDraft.baseRevision === getDraftRevision?.(project?.id);
+
   const restoreLocalTranscriptDraft = useCallback(() => {
-    if (!pendingLocalDraft?.pages?.length) return;
+    if (!canRestoreLocalDraft || !pendingLocalDraft?.pages?.length) return;
     const restoredPages = normalizePages(pendingLocalDraft.pages);
     setDraftPages(restoredPages);
     draftPagesRef.current = restoredPages;
     setPendingLocalDraft(null);
     setError('');
     setStatusMessage('Unsaved local draft restored.');
-  }, [pendingLocalDraft]);
+  }, [canRestoreLocalDraft, pendingLocalDraft]);
 
   const discardLocalTranscriptDraft = useCallback(() => {
     clearLocalTranscriptDraft(localDraftScope, project?.id);
@@ -989,11 +1009,11 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
           trigger_rerender: rerenderAfterAction,
           pause_sec: project?.tts_settings?.pause_seconds ?? undefined,
           lang_hint: 'auto',
-        });
+        }, getDraftRevision?.(project.id));
         const updatedPages = Array.isArray(response?.pages) ? response.pages : [];
         const nextDeletedPages = Array.isArray(response?.deleted_pages) ? response.deleted_pages : deletedPages;
         if (updatedPages.length) {
-          onPagesUpdated?.(updatedPages);
+          onPagesUpdated?.(updatedPages, response.draft_revision);
         }
         setDeletedPages(nextDeletedPages);
 
@@ -1333,6 +1353,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
 
         const transcriptOptions = {
           triggerRerender,
+          draftRevision: getDraftRevision?.(project.id),
           pauseSec: project?.tts_settings?.pause_seconds ?? undefined,
           langHint: 'auto',
         };
@@ -1345,14 +1366,9 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
 
         const response = await updateProjectTranscript(project.id, payloadPages, transcriptOptions);
 
-        let updatedPages = null;
-        try {
-          updatedPages = await refetchTranscriptPages(project.id);
-        } catch {
-          updatedPages = Array.isArray(response?.pages) ? response.pages : null;
-        }
+        const updatedPages = Array.isArray(response?.pages) ? response.pages : await refetchTranscriptPages(project.id);
         if (Array.isArray(updatedPages)) {
-          onPagesUpdated?.(updatedPages);
+          onPagesUpdated?.(updatedPages, response.draft_revision);
         }
         onModerationUpdated?.(response);
         clearLocalTranscriptDraft(localDraftScope, project.id);
@@ -1374,7 +1390,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
         }
         return response;
       } catch (err) {
-        setError(err.message || 'Failed to save transcript edits.');
+        if (!onDraftConflict?.(err)) setError(err.message || 'Failed to save transcript edits.');
         setStatusMessage('');
         if (!showLocalActions) {
           throw err;
@@ -1385,7 +1401,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
         }
       }
     },
-    [dirtyPageIndexes, draftPages, localDraftScope, onModerationUpdated, onPagesUpdated, onProjectRefresh, pollRerenderJob, project, readOnly, rerendering, saving, showLocalActions, sourcePages],
+    [dirtyPageIndexes, draftPages, getDraftRevision, localDraftScope, onDraftConflict, onModerationUpdated, onPagesUpdated, onProjectRefresh, pollRerenderJob, project, readOnly, rerendering, saving, showLocalActions, sourcePages],
   );
 
   useImperativeHandle(ref, () => ({
@@ -1441,12 +1457,13 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
     !selectedHasSplitParts ||
     otherDirtyIndexes.length > 0 ||
     draftPages.length !== sourcePages.length;
+  const PageControls = showLocalActions ? 'div' : 'details';
   const selectedIsFirst = selectedDraftIndex <= 0;
   const selectedIsLast = selectedDraftIndex < 0 || selectedDraftIndex >= draftPages.length - 1;
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      {showLocalActions && <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="title-lg text-[var(--text-primary)]">Transcript</p>
           <p className="text-xs text-[var(--text-secondary)]">
@@ -1465,14 +1482,22 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
         >
           {readOnly ? 'Read only' : isDirty ? `${dirtyPageIndexes.size} unsaved change${dirtyPageIndexes.size === 1 ? '' : 's'}` : 'Saved'}
         </span>
-      </div>
+      </div>}
 
       {pendingLocalDraft && !readOnly && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[color:var(--status-warning-bg)] px-3 py-2 text-xs font-semibold text-[color:var(--status-warning-fg)]">
-          <span>Unsaved local draft found. Restore or discard?</span>
+          <span>{t(canRestoreLocalDraft ? 'studio.localDraftFound' : 'studio.localDraftChanged')}</span>
+          {!canRestoreLocalDraft && (
+            <textarea readOnly rows={4} className="w-full rounded-xl p-2"
+              aria-label={t('studio.localDraftText')}
+              value={pendingLocalDraft.pages.map(page => textValue(page.narration_text)).join('\n\n')}
+            />
+          )}
           <span className="flex gap-2">
-            <Button size="sm" variant="secondary" onClick={restoreLocalTranscriptDraft}>Restore</Button>
-            <Button size="sm" variant="ghost" onClick={discardLocalTranscriptDraft}>Discard</Button>
+            {canRestoreLocalDraft && (
+              <Button size="sm" variant="secondary" onClick={restoreLocalTranscriptDraft}>{t('studio.localDraftRestore')}</Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={discardLocalTranscriptDraft}>{t('studio.localDraftDiscard')}</Button>
           </span>
         </div>
       )}
@@ -1502,12 +1527,16 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
       ) : null}
 
       {!readOnly && (
-      <div className="space-y-3 rounded-2xl token-surface p-3">
+      <PageControls className={showLocalActions ? 'rounded-card token-surface p-3' : 'rounded-control border border-[var(--border-subtle)]'}>
+        {!showLocalActions && (
+          <summary className="focus-ring cursor-pointer rounded-control px-3 py-2.5 text-sm font-semibold">{t('ux2.pageTools')}</summary>
+        )}
+        <div className={showLocalActions ? 'space-y-3' : 'space-y-3 border-t border-[var(--border-subtle)] p-3'}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p className="label-sm">Page Controls</p>
+            {showLocalActions && <p className="label-sm">Page Controls</p>}
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              Split, merge, move, delete, and restore transcript pages through the backend. Split creates separate narration scenes using the same slide image/source. Drag-and-drop reorder is coming later.
+              Split creates separate narration scenes from the same slide.
             </p>
           </div>
           <label className="inline-flex items-center gap-2 rounded-xl px-2 py-1 text-xs text-[var(--text-secondary)]">
@@ -1555,6 +1584,8 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
               : 'Save or discard unsaved transcript edits before using page structure controls.'}
           </p>
         )}
+
+        </div>
 
         {typeof document !== 'undefined' && createPortal((
         <ModalShell
@@ -1628,7 +1659,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
             ))}
           </div>
         )}
-      </div>
+      </PageControls>
       )}
 
       {(statusMessage || error || jobStatus) && (
@@ -1657,8 +1688,8 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
       <div className="space-y-3">
         {draftPages.map((page, index) => {
           const label = page.source_slide_index !== undefined && page.source_slide_index !== null
-            ? `Slide ${Number(page.source_slide_index) + 1}`
-            : `Slide ${index + 1}`;
+            ? t('ux2.slideNumber', { number: formatNumber(Number(page.source_slide_index) + 1) })
+            : t('ux2.slideNumber', { number: formatNumber(index + 1) });
           const narration = textValue(page.narration_text);
           const displayText = displayValue(page);
           const diffLabel = pageDiffLabel(page, index);
@@ -1670,6 +1701,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
           const hasModerationWarning = Boolean(moderationWarning);
           const displayWarned = moderationFields.has('original_text') || moderationFields.has('page');
           const narrationWarned = moderationFields.has('narration_text') || moderationFields.has('page');
+          const displayMatchesNarration = Boolean(displayText.trim() && displayText === narration && !displayWarned);
           const aiDraftMarker = aiAppliedDraftsByPageKey[key] || null;
 
           return (
@@ -1685,7 +1717,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
               onClick={() => onSelectPage?.(page, index)}
               className={`space-y-3 rounded-2xl p-3 transition ${
                 selected
-                  ? `border ${hasModerationWarning ? 'border-[color:var(--status-warning-fg)]' : 'border-[color:rgba(208,188,255,0.55)]'} bg-[color:rgba(208,188,255,0.12)]`
+                  ? `border ${hasModerationWarning ? 'border-[color:var(--status-warning-fg)]' : 'border-[color:rgba(208,188,255,0.55)]'} bg-[var(--surface-container-low)]`
                   : hasModerationWarning
                     ? 'border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)]'
                     : 'token-surface'
@@ -1694,9 +1726,6 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="font-medium text-[var(--text-primary)]">{label}</p>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    {page.page_key ? `Page key: ${page.page_key}` : `Page ${index + 1}`}
-                  </p>
                 </div>
                 <span
                   className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
@@ -1707,7 +1736,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
                         : 'bg-[color:var(--status-success-bg)] text-[color:var(--status-success-fg)]'
                   }`}
                 >
-                  {diffLabel}
+                  {t('ux2.' + (diffLabel === 'split candidate' ? 'split' : diffLabel))}
                 </span>
               </div>
 
@@ -1725,8 +1754,10 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
               }`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="label-sm">Original / display text</p>
-                    <p className="mt-1 text-xs text-[var(--text-secondary)]">Visible on this scene.</p>
+                    <p className="label-sm">{t('ux2.displayText')}</p>
+                    {displayMatchesNarration && !editingDisplay && (
+                      <p className="mt-1 text-xs text-[var(--text-secondary)]">{t('ux2.displayMatchesNarration')}</p>
+                    )}
                   </div>
                   <Button
                     size="sm"
@@ -1743,6 +1774,8 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
                 </div>
                 {editingDisplay ? (
                   <textarea
+                    aria-label={t('ux2.displayText')}
+                    dir="auto"
                     value={displayText}
                     onFocus={() => onSelectPage?.(page, index)}
                     onChange={(event) => updateDisplayText(index, event.target.value)}
@@ -1753,8 +1786,8 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
                     }`}
                     placeholder="Text visible on the slide..."
                   />
-                ) : (
-                  <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">
+                ) : !displayMatchesNarration && (
+                  <p dir="auto" className="mt-2 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">
                     {displayText || 'No display text yet.'}
                   </p>
                 )}
@@ -1768,7 +1801,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
                     : 'text-[var(--text-secondary)]'
               }`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>Narration text / captions</span>
+                  <span>{t('ux2.narration')}</span>
                   {aiDraftMarker && (
                     <span className="inline-flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1 rounded-full bg-[color:rgba(208,188,255,0.18)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-primary)]">
@@ -1792,7 +1825,8 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
                   )}
                 </div>
                 <textarea
-                  aria-label="Narration text / captions"
+                  aria-label={t('ux2.narration')}
+                  dir="auto"
                   value={narration}
                   onFocus={() => onSelectPage?.(page, index)}
                   onChange={(event) => updateNarrationText(index, event.target.value)}
@@ -1805,9 +1839,9 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
                         ? 'border-[color:rgba(208,188,255,0.7)] shadow-[0_0_0_1px_rgba(208,188,255,0.16)]'
                         : 'border-[var(--border-subtle)]'
                   } ${
-                    focusMode ? 'min-h-[280px] text-base leading-7' : 'min-h-[190px] text-[0.95rem] leading-7'
+                    focusMode ? 'min-h-[280px] text-base leading-7' : 'min-h-[135px] text-[0.95rem] leading-6'
                   }`}
-                  placeholder="Edit spoken narration for this slide..."
+                  placeholder={t('ux2.narrationHint')}
                 />
               </div>
 
@@ -1833,7 +1867,7 @@ const TranscriptEditorPanel = forwardRef(function TranscriptEditorPanel({
                     onChange={(event) => updateDraftPage(index, { whiteboard_mode: event.target.checked })}
                     disabled={readOnly}
                   />
-                  <span>Whiteboard mode</span>
+                  <span>{t('ux2.whiteboardMode')}</span>
                 </label>
                 <span>{page.subtitle_chunks.length} subtitle chunk{page.subtitle_chunks.length === 1 ? '' : 's'}</span>
               </div>

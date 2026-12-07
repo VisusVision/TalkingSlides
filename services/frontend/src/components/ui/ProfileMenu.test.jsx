@@ -58,17 +58,27 @@ describe('ProfileMenu motion behavior', () => {
       />,
     );
 
-    await click(host.querySelector('button[aria-label="Open account menu"]'));
+    const trigger = host.querySelector('button[aria-expanded]');
+    await click(trigger);
 
-    const menu = host.querySelector('[role="menu"]');
+    const menu = document.getElementById(trigger.getAttribute('aria-controls'));
     expect(menu).toBeTruthy();
     expect(menu.className).toContain('motion-popover-in');
-    expect(host.querySelector('[role="menuitem"]').className).toContain('motion-interactive');
+    expect(menu.querySelector('a').className).toContain('motion-interactive');
 
     await act(async () => {
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
 
-    expect(host.querySelector('[role="menu"]')).toBeNull();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    await click(trigger);
+    const link = document.getElementById(trigger.getAttribute('aria-controls')).querySelector('a');
+    link.focus();
+    await act(async () => {
+      link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
   });
 });

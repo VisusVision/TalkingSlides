@@ -618,6 +618,16 @@ def _dispatch_claimed_render_followup_intent(project_id: str | int, completed_jo
                 "render_mode": "full" if intent.mode == RenderFollowUpIntent.MODE_FULL or use_draft else "selected",
             }
             if use_draft:
+                from django.db import transaction
+                from ai_agents.visual_outage_review import render_review
+
+                with transaction.atomic():
+                    project = Project.objects.select_for_update().get(pk=project.pk)
+                    if metadata.get("draft_revision") != project.draft_revision or not project.draft_data:
+                        raise RuntimeError("draft_render_revision_changed")
+                    job.draft_revision = project.draft_revision
+                    job.visual_review_id = render_review(project)
+                    job.save(update_fields=["draft_revision", "visual_review_id"])
                 task_kwargs["use_draft"] = True
             queue = _avatar_queue_name() if bool(avatar_options.get("enabled")) else _render_queue_name()
             signature = app.signature("worker.tasks.process_pptx_to_video", args=task_args, kwargs=task_kwargs)
@@ -3556,7 +3566,10 @@ def _sync_transcript_pages_from_export(project_id: str | int, slides: list[dict[
 
     for order, slide in enumerate(slides or []):
         slide_payload = dict(slide)
-        source_index = int(slide_payload.get("source_slide_index") or slide_payload.get("index") or order)
+        source_index = slide_payload.get("source_slide_index")
+        if source_index is None:
+            source_index = slide_payload.get("index")
+        source_index = int(order if source_index is None else source_index)
         source_templates.setdefault(source_index, slide_payload)
         if not first_template:
             first_template = slide_payload
@@ -3736,7 +3749,10 @@ def _build_render_slides_from_draft(project_id: str | int, exported_slides: list
     first_template: dict[str, Any] = {}
     for order, slide in enumerate(exported_slides or []):
         slide_payload = dict(slide)
-        source_index = int(slide_payload.get("source_slide_index") or slide_payload.get("index") or order)
+        source_index = slide_payload.get("source_slide_index")
+        if source_index is None:
+            source_index = slide_payload.get("index")
+        source_index = int(order if source_index is None else source_index)
         source_templates.setdefault(source_index, slide_payload)
         if not first_template:
             first_template = slide_payload
@@ -3744,7 +3760,8 @@ def _build_render_slides_from_draft(project_id: str | int, exported_slides: list
     ws = _workspace(project_id)
     rendered: list[dict[str, Any]] = []
     for display_index, page in enumerate(draft_pages):
-        source_index = int(page.get("source_slide_index") or display_index)
+        source_index = page.get("source_slide_index")
+        source_index = int(display_index if source_index is None else source_index)
         slide_payload = dict(source_templates.get(source_index) or first_template or {})
         editor_document = dict(page.get("editor_document") or {})
         scene = dict(editor_document.get("scene") or {})
@@ -3769,9 +3786,10 @@ def _build_render_slides_from_draft(project_id: str | int, exported_slides: list
             or slide_payload.get("slide_path")
             or ""
         )
-        render_image_path = _scene_background_image_for_render(
-            scene,
-            slide_payload.get("image_path") or slide_payload.get("slide_path") or "",
+        original = slide_payload.get("image_path") or slide_payload.get("slide_path") or ""
+        render_image_path = (
+            original if slide_payload.get("reviewed_image_sha256")
+            else _scene_background_image_for_render(scene, original)
         )
         source_background_warnings = _scene_render_warning_list(slide_payload, scene)
         scene_mode, source_background_warnings, effective_whiteboard_mode = _normalize_scene_mode_for_render(
@@ -4194,6 +4212,7 @@ def _run_auto_visual_asset_moderation_after_export(
     *,
     scan_cover: bool | None = None,
     scan_slides: bool | None = None,
+    input_hash: str = "",
 ) -> dict[str, Any]:
     if not _visual_moderation_auto_enabled():
         phase = _visual_moderation_phase()
@@ -4349,6 +4368,7 @@ def _run_auto_visual_asset_moderation_after_export(
             phase=phase,
             job_id=job_id,
             use_draft=use_draft,
+            input_hash=input_hash,
         )
         finding_count = sum(len(result.findings) for result in results)
         block_render = (
@@ -4501,6 +4521,7 @@ def _persist_auto_visual_moderation_results(
     phase: str,
     job_id: str | int | None = None,
     use_draft: bool = False,
+    input_hash: str = "",
 ):
     from ai_agents.models import AgentFinding, AgentRun
     from django.utils import timezone
@@ -4519,6 +4540,7 @@ def _persist_auto_visual_moderation_results(
         phase=phase,
         status="done",
         final_decision=final_decision,
+        input_hash=input_hash,
         summary=summary,
         completed_at=timezone.now(),
     )
@@ -5245,6 +5267,7 @@ def _run_auto_ocr_slide_moderation_after_export(
             "finding_count": len(findings),
             "scanned_asset_count": len(ocr_results),
             "text_asset_count": text_asset_count,
+            "failed_asset_count": sum(not bool(result.success) for result in ocr_results),
             "block_render": block_render,
             "message": _ocr_moderation_message(final_decision),
         }
@@ -5385,6 +5408,7 @@ def _ensure_auto_project_review_request(project, run, message: str) -> None:
         AdminReviewRequest.objects.get_or_create(
             project=project,
             status="open",
+            draft_revision=project.draft_revision,
             defaults={
                 "run": run,
                 "requested_by": None,
@@ -8981,6 +9005,13 @@ def synthesize_and_render_slide(
     )
 
     try:
+        reviewed_hash = slide_meta.get("reviewed_image_sha256")
+        if reviewed_hash and (
+            effective_whiteboard_mode or scene_background_mode != "original"
+            or (avatar_options or {}).get("enabled")
+            or hashlib.sha256(Path(image_path).read_bytes()).hexdigest() != reviewed_hash
+        ):
+            raise RuntimeError("visual_review_unreviewed_render_asset")
         # TTS synthesis → MP3 audio file
         tts_meta = synthesize_text_with_metadata(
             voice_id,
@@ -8990,6 +9021,10 @@ def synthesize_and_render_slide(
             lang=lang_hint,
             tts_settings=tts_settings,
         )
+        if slide_meta.get("require_qualified_xtts") and (
+            tts_meta.get("provider") != "xtts_v2" or tts_meta.get("fallback_used")
+        ):
+            raise RuntimeError("qualified_xtts_required")
         spoken_text = str(tts_meta.get("spoken_text") or notes_text_prepared)
         tts_rules_applied = list(tts_meta.get("tts_normalization_rules_applied") or [])
         tts_settings_summary = _summarize_tts_settings(tts_settings, voice_id=voice_id)
@@ -9209,6 +9244,8 @@ def synthesize_and_render_slide(
                 )
                 raise RuntimeError(avatar_composition_error) from exc
         else:
+            if reviewed_hash and hashlib.sha256(Path(render_image_path).read_bytes()).hexdigest() != reviewed_hash:
+                raise RuntimeError("visual_review_unreviewed_render_asset")
             create_slide_video(render_image_path, audio_out, part_out, duration_sec=total_duration)
 
         try:
@@ -9296,6 +9333,8 @@ def synthesize_and_render_slide(
             "scene_background_fit": scene_background_fit,
             "scene_text_scale": scene_text_scale,
             "editor_document": editor_document,
+            "reviewed_image_sha256": reviewed_hash,
+            "designer_candidate_id": slide_meta.get("designer_candidate_id"),
             "source_render_method": str(slide_meta.get("source_render_method") or ""),
             "source_render_warnings": combined_source_render_warnings,
             "source_render_details": combined_source_render_details,
@@ -9410,6 +9449,11 @@ def concat_and_finalize(
     previous_playback_assets = _read_playback_sidecar(project_id)
 
     try:
+        if use_draft:
+            from django.db import transaction
+
+            with transaction.atomic():
+                _locked_draft_render(project_id, job_id)
         # Sort by index — Celery preserves group order since v4, but defensive
         ordered         = sorted(results, key=lambda r: r["index"])
         avatar_required_for_publish = bool(
@@ -9448,7 +9492,8 @@ def concat_and_finalize(
 
         part_paths      = [r["part_path"] for r in ordered]
         slide_durations = [r["duration"]  for r in ordered]
-        _sync_lesson_segments(project_id, ordered)
+        if not use_draft:
+            _sync_lesson_segments(project_id, ordered)
 
         ws = _workspace(project_id)
         output_dir = ws["final"]
@@ -9805,33 +9850,16 @@ def concat_and_finalize(
                     narration_only_recomposed_pages
                 )
 
-        if use_draft:
-            try:
-                from core.models import Project
-                from core.drafts import (
-                    mark_project_moderation_approved_after_draft_promotion,
-                    promote_project_draft,
-                )
-
-                project = Project.objects.get(pk=int(project_id))
-                promote_project_draft(project, render_outputs={"page_timeline": page_timeline})
-                project.refresh_from_db()
-                mark_project_moderation_approved_after_draft_promotion(
-                    project,
-                    message="Draft render promoted successfully.",
-                )
-            except Exception:
-                logger.exception("Draft promotion failed after render project=%s", project_id)
-                _update_render_job(project_id, job_id, status="failed", progress=100, error_message="Draft promotion failed after render.")
-                raise
-
         reused_avatar_payload: dict[str, Any] = {}
         if skip_background_avatar_overlay:
             reused_avatar_payload = _copy_reused_avatar_sidecar_state(playback_assets, previous_playback_assets)
 
-        _write_playback_sidecar(project_id, playback_assets)
+        if not use_draft:
+            _write_playback_sidecar(project_id, playback_assets)
         background_avatar = {"status": "none", "queued": False}
-        if skip_background_avatar_overlay and reused_avatar_payload:
+        if use_draft:
+            pass  # Queue draft avatar processing only after the base render commits.
+        elif skip_background_avatar_overlay and reused_avatar_payload:
             background_avatar = {"status": "reused", "queued": False}
         elif playback_assets["avatar_burned_in"]:
             background_avatar = {"status": "baked", "queued": False}
@@ -9879,23 +9907,84 @@ def concat_and_finalize(
             warning for warning in [render_warning_message, avatar_warning_message, hls_warning_message] if warning
         )
 
-        # Mark the Job as done and record relative file paths
-        _update_render_job(
-            project_id,
-            job_id,
-            status="done",
-            progress=100,
-            result_url=result_url_rel,
-            srt_url=srt_url_rel,
-            error_message=completion_warning_message,
-        )
+        if use_draft:
+            from django.db import transaction
+            from ai_agents.static_pptx_review import SHADOW_SCOPE, STATIC_SCOPES
+            from ai_agents.visual_outage_review import VisualReviewRefused, authorize, static_render_artifacts
+            from core.drafts import mark_project_moderation_approved_after_draft_promotion, promote_project_draft
+
+            with transaction.atomic():
+                project, bound_job, review, manifest, _ = _locked_draft_render(project_id, job_id)
+                if review:
+                    video_audit = _run_auto_video_frame_audit_after_render(project_id, bound_job.pk, final_video)
+                    if video_audit.get("enabled") and (
+                        video_audit.get("status") != "done" or video_audit.get("final_decision") != "allow"
+                    ):
+                        raise VisualReviewRefused("visual_review_mandatory_frame_audit_blocked")
+                    project, bound_job, review, manifest, _ = _locked_draft_render(project_id, job_id)
+                    playback_assets["visual_review"] = {
+                        "review_id": review.pk, "manifest_hash": review.manifest_hash,
+                        "draft_revision": bound_job.draft_revision,
+                    }
+                    if review.scope in STATIC_SCOPES:
+                        if not subtitle_cues or [item.get("page_key") for item in ordered] != [
+                            scene["key"] for scene in manifest["scenes"]
+                        ]:
+                            raise VisualReviewRefused("visual_review_incomplete_render")
+                        if review.scope == SHADOW_SCOPE:
+                            for item, scene in zip(ordered, manifest["scenes"], strict=True):
+                                if (item.get("designer_candidate_id"), item.get("reviewed_image_sha256")) != (
+                                    scene.get("designer_candidate_id"), scene["asset"]["sha256"],
+                                ):
+                                    raise VisualReviewRefused("visual_review_unreviewed_render_asset")
+                            playback_assets["visual_review"]["scenes"] = manifest["scenes"]
+                        playback_assets["visual_review"]["artifacts"] = static_render_artifacts(
+                            project.pk, bound_job.pk, playback_assets, mp4=result_url_rel, srt=srt_url_rel,
+                            scenes=manifest["scenes"] if review.scope == SHADOW_SCOPE else None,
+                        )
+                promote_project_draft(project, job=bound_job, render_outputs={"page_timeline": page_timeline})
+                project.refresh_from_db()
+                if review:
+                    if review.scope in STATIC_SCOPES:
+                        authorize(project, review.pk, completed=True)
+                    project.moderation_status = "needs_admin_review"
+                    project.moderation_summary = {
+                        **project.moderation_summary,
+                        "moderation_status": "needs_admin_review",
+                        "message": "Render completed under visual outage review. Separate publication review is required.",
+                        "visual_render_review": playback_assets["visual_review"],
+                    }
+                    project.save(update_fields=["moderation_status", "moderation_summary", "updated_at"])
+                else:
+                    mark_project_moderation_approved_after_draft_promotion(project, message="Draft render promoted successfully.")
+                _sync_lesson_segments(project_id, ordered)
+                _update_render_job(
+                    project_id, job_id, status="done", progress=100, result_url=result_url_rel,
+                    srt_url=srt_url_rel, error_message=completion_warning_message,
+                )
+                _mark_project_ready_after_successful_render(project_id)
+                _write_playback_sidecar(project_id, playback_assets)
+            if skip_background_avatar_overlay and reused_avatar_payload:
+                background_avatar = {"status": "reused", "queued": False}
+            elif playback_assets["avatar_burned_in"]:
+                background_avatar = {"status": "baked", "queued": False}
+            elif avatar_options is not None:
+                background_avatar = _queue_lesson_avatar_overlay_after_base_render(
+                    project_id=project_id, ordered_results=ordered, avatar_options=avatar_options,
+                    output_rel_prefix=output_rel_prefix, base_job_id=int(job_id) if job_id else None,
+                )
+        else:
+            _update_render_job(
+                project_id, job_id, status="done", progress=100, result_url=result_url_rel,
+                srt_url=srt_url_rel, error_message=completion_warning_message,
+            )
+            _mark_project_ready_after_successful_render(project_id)
         followup_dispatch = _dispatch_claimed_render_followup_intent(project_id, job_id)
-        _mark_project_ready_after_successful_render(project_id)
         _notify_render_completed(project_id)
         _schedule_lesson_intelligence_after_worker_event(project_id, reason="render_completed")
         _schedule_creator_analytics_after_worker_event(project_id, reason="render_completed")
         try:
-            video_frame_audit = _run_auto_video_frame_audit_after_render(
+            video_frame_audit = video_audit if use_draft and review else _run_auto_video_frame_audit_after_render(
                 project_id,
                 _latest_video_export_job_id(project_id),
                 final_video,
@@ -10279,6 +10368,25 @@ def record_dirty_render_dispatch_result(
     }
 
 
+def _locked_draft_render(project_id, job_id):
+    from ai_agents.visual_outage_review import VisualReviewRefused, authorize
+    from ai_agents.static_pptx_review import shadow_enabled_for
+    from core.designer_selection import selection
+    from core.drafts import get_studio_transcript_pages, has_dirty_draft
+    from core.models import Job, Project
+
+    project = Project.objects.select_for_update().get(pk=int(project_id))
+    job = Job.objects.filter(pk=job_id, project=project, job_type="video_export", status="running").first()
+    if not job or job.draft_revision != project.draft_revision or not has_dirty_draft(project):
+        raise VisualReviewRefused("draft_render_revision_changed")
+    if job.visual_review_id:
+        review, manifest, content = authorize(project, job.visual_review_id)
+        return project, job, review, manifest, content
+    if shadow_enabled_for(project) or any(selection(page) is not None for page in get_studio_transcript_pages(project)):
+        raise VisualReviewRefused("visual_review_approval_required")
+    return project, job, None, None, None
+
+
 @app.task(
     bind=True,
     name="worker.tasks.process_pptx_to_video",
@@ -10339,142 +10447,209 @@ def process_pptx_to_video(
         # ------------------------------------------------------------------
         # Step 1: Export slides inline
         # ------------------------------------------------------------------
-        logger.info("Step 1: exporting slides for project=%s …", project_id)
-        export_result = export_project.apply(args=[project_id, pptx_path, whiteboard_mode_all])
-        if export_result.failed():
-            raise RuntimeError(f"export_project raised: {export_result.result}")
+        from contextlib import ExitStack
+        from tempfile import TemporaryDirectory
+        from django.db import transaction
+        from ai_agents.static_pptx_review import SHADOW_SCOPE, STATIC_SCOPES, shadow_enabled_for
+        from ai_agents.visual_outage_review import VisualReviewRefused, ocr_passed, snapshot_slides
+        from core.designer_selection import selection
+        from core.drafts import get_studio_transcript_pages
+        from core.models import Project
 
-        slides: list[dict[str, Any]] = export_result.result
-        if use_draft:
-            slides = _build_render_slides_from_draft(project_id, slides)
-            tts_settings = _draft_render_tts_settings(project_id, tts_settings)
-        else:
-            slides = _sync_transcript_pages_from_export(project_id, slides)
-            if _intelligence_queue_name() != _render_queue_name():
-                _schedule_lesson_intelligence_after_worker_event(project_id, reason="transcript_extracted")
-        n_slides = len(slides)
-        logger.info("Step 1 done: %d slides ready for parallel rendering", n_slides)
-
-        source_moderation = (
-            _run_auto_source_moderation_for_draft(project_id)
-            if use_draft
-            else _run_auto_source_moderation_after_transcript_sync(project_id)
-        )
-        if source_moderation.get("enabled"):
-            logger.info(
-                "Auto source moderation project=%s status=%s moderation_status=%s block_render=%s run_id=%s",
-                project_id,
-                source_moderation.get("status"),
-                source_moderation.get("moderation_status"),
-                source_moderation.get("block_render"),
-                source_moderation.get("run_id"),
-            )
-        if source_moderation.get("block_render"):
+        with ExitStack() as preparation:
+            review = None
+            static_review = False
             if use_draft:
-                _mark_draft_render_blocked(project_id, source_moderation)
+                preparation.enter_context(transaction.atomic())
+                project, bound_job, review, manifest, content = _locked_draft_render(project_id, render_job_id)
+                work_dir = Path(STORAGE_ROOT) / str(project_id) / "draft_work" / str(render_job_id)
+                work_dir.mkdir(parents=True, exist_ok=True)
             else:
-                _mark_project_source_moderation_blocked(project_id, source_moderation)
-            _update_render_job(
-                project_id,
-                render_job_id,
-                status="failed",
-                progress=100,
-                error_message="source_moderation_blocked",
-            )
-            self.update_state(
-                state="PROGRESS",
-                meta={
-                    "step": "source_moderation_blocked",
-                    "progress": 100,
-                    "project_id": project_id,
-                    "moderation_status": source_moderation.get("moderation_status"),
-                },
-            )
-            return {
-                "status": "moderation_blocked",
-                "project_id": project_id,
-                "n_slides": n_slides,
-                "moderation": source_moderation,
-            }
-
-        visual_moderation = _run_auto_visual_asset_moderation_after_export(project_id, slides, use_draft=use_draft)
-        if visual_moderation.get("enabled"):
-            logger.info(
-                "Auto visual moderation project=%s status=%s final_decision=%s block_render=%s run_id=%s findings=%s",
-                project_id,
-                visual_moderation.get("status"),
-                visual_moderation.get("final_decision"),
-                visual_moderation.get("block_render"),
-                visual_moderation.get("run_id"),
-                visual_moderation.get("finding_count"),
-            )
-        if visual_moderation.get("block_render"):
+                project = Project.objects.filter(pk=project_id).first()
+                if project and (shadow_enabled_for(project) or any(
+                    selection(page) is not None for page in get_studio_transcript_pages(project)
+                )):
+                    raise VisualReviewRefused("visual_review_approval_required")
+            if review:
+                if whiteboard_mode_all or (avatar_options or {}).get("enabled"):
+                    raise VisualReviewRefused("visual_review_unsupported_render_options")
+                source_path = (Path(STORAGE_ROOT) / manifest["source"]["path"]).resolve()
+                if Path(pptx_path).resolve() != source_path:
+                    raise VisualReviewRefused("visual_review_source_changed")
+                static_review = review.scope in STATIC_SCOPES
+                if static_review:
+                    snapshot = work_dir / "reviewed_slides"
+                    snapshot.mkdir(exist_ok=True)
+                    avatar_options = {"enabled": False, "requested": False}
+                    lang_hint = "en"
+                else:
+                    snapshot = Path(preparation.enter_context(TemporaryDirectory(prefix="visual-render-", dir=STORAGE_ROOT)))
+                slides = snapshot_slides(manifest, content, snapshot)
+            else:
+                logger.info("Step 1: exporting slides inline for project=%s", project_id)
+                export_result = export_project.apply(args=[project_id, pptx_path, whiteboard_mode_all])
+                if export_result.failed():
+                    raise RuntimeError(f"export_project raised: {export_result.result}")
+                slides = export_result.result
             if use_draft:
-                _mark_draft_render_blocked(project_id, visual_moderation)
+                slides = _build_render_slides_from_draft(project_id, slides)
+                tts_settings = _draft_render_tts_settings(project_id, tts_settings)
+                for index, slide in enumerate(slides):
+                    slide["audio_out"] = str(work_dir / f"audio-{index}.mp3")
+                    slide["part_out"] = str(work_dir / f"part-{index}.mp4")
             else:
-                _mark_project_visual_moderation_blocked(project_id, visual_moderation)
-            _update_render_job(
-                project_id,
-                render_job_id,
-                status="failed",
-                progress=100,
-                error_message="visual_moderation_blocked",
-            )
-            self.update_state(
-                state="PROGRESS",
-                meta={
-                    "step": "visual_moderation_blocked",
-                    "progress": 100,
-                    "project_id": project_id,
-                    "visual_decision": visual_moderation.get("final_decision"),
-                },
-            )
-            return {
-                "status": "visual_moderation_blocked",
-                "project_id": project_id,
-                "n_slides": n_slides,
-                "moderation": visual_moderation,
-            }
+                slides = _sync_transcript_pages_from_export(project_id, slides)
+                if _intelligence_queue_name() != _render_queue_name():
+                    _schedule_lesson_intelligence_after_worker_event(project_id, reason="transcript_extracted")
+            n_slides = len(slides)
+            logger.info("Step 1 done: %d slides ready for parallel rendering", n_slides)
 
-        ocr_moderation = _run_auto_ocr_slide_moderation_after_export(project_id, slides)
-        if ocr_moderation.get("enabled"):
-            logger.info(
-                "Auto OCR moderation project=%s status=%s final_decision=%s block_render=%s run_id=%s findings=%s",
-                project_id,
-                ocr_moderation.get("status"),
-                ocr_moderation.get("final_decision"),
-                ocr_moderation.get("block_render"),
-                ocr_moderation.get("run_id"),
-                ocr_moderation.get("finding_count"),
+            source_moderation = (
+                _run_auto_source_moderation_for_draft(project_id)
+                if use_draft
+                else _run_auto_source_moderation_after_transcript_sync(project_id)
             )
-        if ocr_moderation.get("block_render"):
-            if use_draft:
-                _mark_draft_render_blocked(project_id, ocr_moderation)
-            else:
-                _mark_project_ocr_moderation_blocked(project_id, ocr_moderation)
-            _update_render_job(
-                project_id,
-                render_job_id,
-                status="failed",
-                progress=100,
-                error_message="ocr_moderation_blocked",
+            if source_moderation.get("enabled"):
+                logger.info(
+                    "Auto source moderation project=%s status=%s moderation_status=%s block_render=%s run_id=%s",
+                    project_id,
+                    source_moderation.get("status"),
+                    source_moderation.get("moderation_status"),
+                    source_moderation.get("block_render"),
+                    source_moderation.get("run_id"),
+                )
+            manual_source_refused = review and (
+                source_moderation.get("status") != "done" or source_moderation.get("final_decision") != "allow"
             )
-            self.update_state(
-                state="PROGRESS",
-                meta={
-                    "step": "ocr_moderation_blocked",
-                    "progress": 100,
+            if source_moderation.get("block_render") or manual_source_refused:
+                if use_draft:
+                    _mark_draft_render_blocked(project_id, source_moderation)
+                else:
+                    _mark_project_source_moderation_blocked(project_id, source_moderation)
+                _update_render_job(
+                    project_id,
+                    render_job_id,
+                    status="failed",
+                    progress=100,
+                    error_message="source_moderation_blocked",
+                )
+                self.update_state(
+                    state="PROGRESS",
+                    meta={
+                        "step": "source_moderation_blocked",
+                        "progress": 100,
+                        "project_id": project_id,
+                        "moderation_status": source_moderation.get("moderation_status"),
+                    },
+                )
+                return {
+                    "status": "moderation_blocked",
                     "project_id": project_id,
-                    "ocr_decision": ocr_moderation.get("final_decision"),
-                },
-            )
-            return {
-                "status": "ocr_moderation_blocked",
-                "project_id": project_id,
-                "n_slides": n_slides,
-                "moderation": ocr_moderation,
-            }
+                    "n_slides": n_slides,
+                    "moderation": source_moderation,
+                }
 
+            visual_moderation = (
+                {"enabled": True, "status": "manual_render_authorized", "run_id": review.run_id,
+                 "final_decision": review.run.final_decision}
+                if review else _run_auto_visual_asset_moderation_after_export(
+                    project_id, slides, job_id=render_job_id, use_draft=use_draft,
+                )
+            )
+            if visual_moderation.get("enabled"):
+                logger.info(
+                    "Auto visual moderation project=%s status=%s final_decision=%s block_render=%s run_id=%s findings=%s",
+                    project_id,
+                    visual_moderation.get("status"),
+                    visual_moderation.get("final_decision"),
+                    visual_moderation.get("block_render"),
+                    visual_moderation.get("run_id"),
+                    visual_moderation.get("finding_count"),
+                )
+            if visual_moderation.get("block_render"):
+                if use_draft:
+                    _mark_draft_render_blocked(project_id, visual_moderation)
+                else:
+                    _mark_project_visual_moderation_blocked(project_id, visual_moderation)
+                _update_render_job(
+                    project_id,
+                    render_job_id,
+                    status="failed",
+                    progress=100,
+                    error_message="visual_moderation_blocked",
+                )
+                self.update_state(
+                    state="PROGRESS",
+                    meta={
+                        "step": "visual_moderation_blocked",
+                        "progress": 100,
+                        "project_id": project_id,
+                        "visual_decision": visual_moderation.get("final_decision"),
+                    },
+                )
+                return {
+                    "status": "visual_moderation_blocked",
+                    "project_id": project_id,
+                    "n_slides": n_slides,
+                    "moderation": visual_moderation,
+                }
+
+            ocr_moderation = _run_auto_ocr_slide_moderation_after_export(project_id, slides)
+            if ocr_moderation.get("enabled"):
+                logger.info(
+                    "Auto OCR moderation project=%s status=%s final_decision=%s block_render=%s run_id=%s findings=%s",
+                    project_id,
+                    ocr_moderation.get("status"),
+                    ocr_moderation.get("final_decision"),
+                    ocr_moderation.get("block_render"),
+                    ocr_moderation.get("run_id"),
+                    ocr_moderation.get("finding_count"),
+                )
+            manual_ocr_refused = review and not ocr_passed(ocr_moderation, expected_count=n_slides)
+            if ocr_moderation.get("block_render") or manual_ocr_refused:
+                if use_draft:
+                    _mark_draft_render_blocked(project_id, ocr_moderation)
+                else:
+                    _mark_project_ocr_moderation_blocked(project_id, ocr_moderation)
+                _update_render_job(
+                    project_id,
+                    render_job_id,
+                    status="failed",
+                    progress=100,
+                    error_message="ocr_moderation_blocked",
+                )
+                self.update_state(
+                    state="PROGRESS",
+                    meta={
+                        "step": "ocr_moderation_blocked",
+                        "progress": 100,
+                        "project_id": project_id,
+                        "ocr_decision": ocr_moderation.get("final_decision"),
+                    },
+                )
+                return {
+                    "status": "ocr_moderation_blocked",
+                    "project_id": project_id,
+                    "n_slides": n_slides,
+                    "moderation": ocr_moderation,
+                }
+
+            if review:
+                for slide, scene in zip(slides, manifest["scenes"], strict=True):
+                    if static_review:
+                        expected = snapshot / f"slide-{scene['source_index'] + 1}.png"
+                        if (
+                            slide["page_key"] != scene["key"] or slide["source_slide_index"] != scene["source_index"]
+                            or slide.get("whiteboard_mode") or slide.get("image_path") != str(expected)
+                            or slide.get("reviewed_image_sha256") != scene["asset"]["sha256"]
+                            or slide.get("designer_candidate_id") != scene.get("designer_candidate_id")
+                        ):
+                            raise VisualReviewRefused("visual_review_unreviewed_render_asset")
+                    elif slide.get("image_path") or not slide.get("whiteboard_mode"):
+                        raise VisualReviewRefused("visual_review_unreviewed_render_asset")
+                    slide.pop("moderation_image_path", None)
+                    if review.scope == SHADOW_SCOPE:
+                        slide["require_qualified_xtts"] = True
         language_detection = _detect_language_from_slides(slides, lang_hint=lang_hint)
         resolved_lang = language_detection.get("resolved_language") or "tr"
         _write_language_detection_sidecar(project_id, language_detection)
@@ -10568,6 +10743,8 @@ def process_pptx_to_video(
             captured_plan["dirty_slide_numbers"] = [int(slide.get("slide_num") or 0) for slide in slides]
             captured_plan["reusable_slide_numbers"] = []
             captured_plan["authoritative_final"] = True
+        if review and review.scope == SHADOW_SCOPE:
+            captured_plan["reviewed_visuals"] = {"manifest_hash": review.manifest_hash, "scenes": manifest["scenes"]}
         _write_render_plan(project_id, render_job_id, captured_plan)
         dirty_page_keys = {str(key) for key in captured_plan.get("dirty_page_keys") or [] if str(key)}
         reusable_page_keys = {str(key) for key in captured_plan.get("reusable_page_keys") or [] if str(key)}

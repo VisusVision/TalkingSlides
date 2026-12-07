@@ -330,7 +330,7 @@ export default function Notifications({ user }) {
                 >
                   {option.label}
                   {option.id === 'unread' && unreadCount > 0 && (
-                    <span className="rounded-full bg-[var(--accent-primary)] px-1.5 text-[0.68rem] leading-5 text-white">
+                    <span className="rounded-full bg-[var(--accent-primary)] px-1.5 text-[0.68rem] leading-5 text-[var(--accent-inverse)]">
                       {unreadCount > 99 ? '99+' : unreadCount}
                     </span>
                   )}

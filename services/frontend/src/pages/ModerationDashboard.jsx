@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n/I18nProvider';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -491,6 +492,7 @@ function ModerationPreview({ issue }) {
 }
 
 export default function ModerationDashboard({ user, searchQuery = '' }) {
+  const { t } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
   const { capabilities } = useCapabilities();
@@ -814,7 +816,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
           : await rejectModerationReviewRequest(review.id, response);
         mergeReviewPayload(payload);
       } else if (decision === 'approve') {
-        await adminApproveLesson(review.project_id, response);
+        await adminApproveLesson(review.project_id, response, review.draft_revision);
       } else {
         await adminBlockLesson(review.project_id, response);
       }
@@ -917,11 +919,11 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
   };
 
   return (
-    <div className="space-y-6 pb-8">
-      <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+    <div className="min-w-0 space-y-4 pb-8">
+      <header className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 md:flex-row md:items-end md:justify-between">
         <div>
           <p className="label-sm">Staff Moderation</p>
-          <h1 className="font-['Manrope'] text-4xl font-extrabold tracking-[-0.04em] text-[var(--text-primary)]">
+          <h1 className="display-lg text-[var(--text-primary)]">
             Moderation Dashboard
           </h1>
           <p className="mt-2 max-w-3xl text-sm text-[var(--text-secondary)]">
@@ -931,10 +933,10 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
         <div className="flex flex-wrap items-center gap-2">
           <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
             visualModerationEnabled
-              ? 'bg-[color:var(--status-success-bg)] text-[color:var(--status-success-fg)]'
+              ? 'bg-[color:var(--status-info-bg)] text-[color:var(--status-info-fg)]'
               : 'bg-[color:var(--surface-muted)] text-[var(--text-secondary)]'
           }`}>
-            {visualModerationEnabled ? 'Visual scan enabled' : 'Visual scan disabled'}
+            {t(visualModerationEnabled ? 'ux2.scanEnabled' : 'ux2.scanDisabled')}
           </span>
           <Button variant="secondary" onClick={loadReviewRequests} disabled={loading || Boolean(actionBusy)}>
             <RefreshCcw size={16} />
@@ -955,7 +957,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
         </SurfaceCard>
       )}
 
-      <SurfaceCard className="space-y-4">
+      <SurfaceCard padding="sm" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="label-sm">{activeTab.label}</p>
@@ -968,7 +970,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
           </span>
         </div>
 
-        <div data-testid="moderation-filter-row" className="flex flex-wrap items-center gap-2">
+        <div data-testid="moderation-filter-row" className="flex flex-wrap items-center gap-2 rounded-control bg-[var(--surface-container-low)] p-1.5">
           {REVIEW_TABS.map((tab) => (
             <button
               key={tab.key}
@@ -982,7 +984,8 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
                 setRequestChangesDialog(null);
                 setFilterPanelOpen(false);
               }}
-              className={`focus-ring rounded-full px-3 py-1.5 text-sm font-semibold transition ${
+              aria-pressed={activeTabKey === tab.key}
+              className={`focus-ring min-h-10 rounded-control px-3 py-1.5 text-sm font-semibold transition ${
                 activeTabKey === tab.key
                   ? 'bg-[var(--accent-primary)] text-[var(--accent-inverse)] shadow-sm'
                   : 'bg-[color:var(--surface-muted)] text-[var(--text-secondary)] hover:bg-[color:var(--hover-surface-strong)]'
@@ -992,7 +995,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
             </button>
           ))}
 
-          <div className="relative flex w-full sm:ml-auto sm:w-auto" ref={filterPanelRef}>
+          <div className="relative flex w-full sm:ms-auto sm:w-auto" ref={filterPanelRef}>
             <button
               type="button"
               onClick={() => setFilterPanelOpen((open) => !open)}
@@ -1002,7 +1005,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
                   : 'bg-[color:var(--surface-muted)] text-[var(--text-primary)] hover:bg-[color:var(--hover-surface-strong)]'
               }`}
               aria-expanded={filterPanelOpen}
-              aria-label={`Filter moderation queue: ${activeFilterCount ? activeFilterLabel : 'All'}`}
+              aria-label={activeFilterCount ? `Filter moderation queue: ${activeFilterLabel}, ${activeFilterCount}` : 'Filters for moderation queue'}
               title={`Filter moderation queue: ${activeFilterCount ? activeFilterLabel : 'All'}`}
             >
               <Filter size={15} />
@@ -1016,7 +1019,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
             </button>
 
             {filterPanelOpen && (
-              <div className="absolute left-0 right-0 top-full z-20 mt-2 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 shadow-xl sm:left-auto sm:right-0 sm:w-[min(64rem,calc(100vw-2rem))] sm:max-w-[calc(100vw-2rem)]">
+              <div className="absolute inset-x-0 top-full z-20 mt-2 w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 shadow-xl sm:start-auto sm:end-0 sm:w-[min(34rem,calc(100vw-2rem))] sm:max-w-[calc(100vw-2rem)]">
                 <div className="flex flex-wrap gap-2">
                   {activeFilters.map((filter) => (
                     <button
@@ -1044,18 +1047,11 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
           </div>
         </div>
 
-        {(activeSearchQuery || (!activeFilterCount && !activeSearchQuery)) && (
+        {activeSearchQuery && (
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
-            {activeSearchQuery && (
-              <span className="max-w-full rounded-full bg-[color:var(--surface-muted)] px-2.5 py-1">
-                Search: {activeSearchQuery}
-              </span>
-            )}
-            {!activeFilterCount && !activeSearchQuery && (
-              <span className="rounded-full bg-[color:var(--surface-muted)] px-2.5 py-1">
-                No active search or filters
-              </span>
-            )}
+            <span className="max-w-full break-words rounded-full bg-[color:var(--surface-muted)] px-2.5 py-1">
+              Search: {activeSearchQuery}
+            </span>
           </div>
         )}
 
@@ -1112,6 +1108,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
               const primaryIssue = primaryModerationIssue(review, detail);
               const primaryTitle = primaryIssue ? findingReasonTitle(primaryIssue) : (review.reason_label || review.reason_category || 'Moderation review');
               const primaryMessage = primaryIssue ? findingAdminMessage(primaryIssue) : (review.latest_message || review.publisher_message || 'No message provided.');
+              const additionalFindings = (review.finding_badges || []).filter((badge) => badge !== primaryIssue?.category);
               const primaryGuidance = isVisualIssue(primaryIssue)
                 ? 'Open details to inspect the visual preview before deciding.'
                 : isTextIssue(primaryIssue)
@@ -1129,8 +1126,8 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="title-lg text-[var(--text-primary)]">
-                          {review.project_title || `Project #${review.project_id}`}
+                        <p className="title-lg min-w-0 [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                          <bdi>{review.project_title || `Project #${review.project_id}`}</bdi>
                         </p>
                         <span className="rounded-full bg-[color:var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)]">
                           Request #{review.id}
@@ -1141,7 +1138,6 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
                       </p>
                       <p className="mt-1 text-xs text-[var(--text-secondary)]">
                         Source: {sourceLabel(review)}
-                        {primaryTitle ? ` - Reason: ${primaryTitle}` : ''}
                         {timeValue ? ` - ${new Date(timeValue).toLocaleString()}` : ''}
                       </p>
                       {!canReview && review.reviewed_at && (
@@ -1151,10 +1147,12 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
                       )}
                     </div>
                     <div className="flex flex-wrap gap-2 text-xs font-semibold">
-                      <span className={`rounded-full px-2.5 py-1 ${severityTone(review.highest_severity)}`}>
-                        {primaryTitle}
-                      </span>
-                      {review.highest_category || review.highest_severity ? (
+                      {!primaryIssue && (
+                        <span className={`rounded-full px-2.5 py-1 ${severityTone(review.highest_severity)}`}>
+                          {primaryTitle}
+                        </span>
+                      )}
+                      {!primaryIssue && (review.highest_category || review.highest_severity) ? (
                         <span className="rounded-full bg-[color:var(--surface-container-high)] px-2.5 py-1 text-[var(--text-secondary)]">
                           {review.highest_category || 'review'} / {review.highest_severity || 'unknown'}
                         </span>
@@ -1167,7 +1165,7 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
                           {visualIssues.length} visual {visualIssues.length === 1 ? 'issue' : 'issues'}
                         </span>
                       )}
-                      {(review.finding_badges || []).slice(0, 3).map((badge) => (
+                      {additionalFindings.slice(0, 3).map((badge) => (
                         <span key={badge} className="rounded-full bg-[color:var(--surface-muted)] px-2.5 py-1 text-[var(--text-secondary)]">
                           {String(badge).replace(/_/g, ' ')}
                         </span>
@@ -1175,15 +1173,14 @@ export default function ModerationDashboard({ user, searchQuery = '' }) {
                     </div>
                   </div>
 
-                  <p className="mt-3 text-sm text-[var(--text-secondary)]">
-                    {primaryMessage}
-                  </p>
+                  {!primaryIssue && <p className="mt-3 text-sm text-[var(--text-secondary)]">{primaryMessage}</p>}
                   {primaryIssue && (
                     <div className="mt-3 rounded-xl border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] p-3">
                       <div className="grid gap-2 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
                         <div className="min-w-0">
                           <p className="font-semibold text-[var(--text-primary)]">{primaryTitle}</p>
                           <p className="mt-1 text-[var(--text-secondary)]">{findingLocationLabel(primaryIssue)}</p>
+                          <p className="mt-1 text-[var(--text-secondary)]">{primaryMessage}</p>
                           <p className="mt-1 text-[var(--text-secondary)]">{primaryGuidance}</p>
                         </div>
                         <span className="rounded-full bg-[color:var(--surface-container-high)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)]">

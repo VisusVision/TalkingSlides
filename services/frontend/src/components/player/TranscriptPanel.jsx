@@ -1,6 +1,8 @@
+import { useId } from 'react';
+import { ChevronDown, ListVideo } from 'lucide-react';
 import SurfaceCard from '../ui/SurfaceCard';
-import { ChevronDown } from 'lucide-react';
 import { formatTimestamp } from '../../lib/watch';
+import { useI18n } from '../../i18n/I18nProvider';
 
 export default function TranscriptPanel({
   lines,
@@ -9,55 +11,49 @@ export default function TranscriptPanel({
   collapsed = false,
   onToggle,
 }) {
+  const { t } = useI18n();
+  const transcriptId = useId();
+
   return (
-    <SurfaceCard className="space-y-3">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="label-sm">Transcript</p>
-          <h2 className="title-lg mt-1 text-[var(--text-primary)]">Readable Timeline</h2>
-        </div>
+    <SurfaceCard padding="sm" className="space-y-2">
+      <div className="flex min-h-11 items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-2">
+        <h2 className="title-lg flex items-center gap-2">
+          <ListVideo size={18} className="shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+          {t('watch.transcript')}
+        </h2>
         {typeof onToggle === 'function' && (
           <button
             type="button"
             onClick={onToggle}
-            className="focus-ring motion-watch-control inline-flex h-8 w-8 items-center justify-center rounded-full token-surface text-[var(--text-secondary)] hover:bg-[color:var(--hover-surface-strong)]"
-            aria-label={collapsed ? 'Expand transcript' : 'Collapse transcript'}
+            className="header-icon"
+            aria-label={collapsed ? t('watch.expandTranscript') : t('watch.collapseTranscript')}
+            aria-expanded={!collapsed}
+            aria-controls={transcriptId}
           >
-            <ChevronDown
-              size={15}
-              className={`motion-disclosure ${collapsed ? '-rotate-90' : 'rotate-0'}`}
-            />
+            <ChevronDown size={17} aria-hidden="true" className={`motion-disclosure ${collapsed ? '' : 'rotate-180'}`} />
           </button>
         )}
       </div>
-
-      {!collapsed && (
-        <div className="motion-watch-status max-h-[420px] space-y-2 overflow-y-auto pr-1">
+      <div id={transcriptId} hidden={collapsed} className="rail-scroll motion-watch-status max-h-80 space-y-1 overflow-y-auto p-1">
+        {lines.length === 0 && <p className="p-2 text-sm text-[var(--text-secondary)]">{t('ux5.noTranscript')}</p>}
         {lines.map((line) => {
           const active = playbackTime >= line.startSeconds && playbackTime < line.endSeconds;
-
           return (
             <button
               key={line.id}
               type="button"
+              aria-current={active ? 'true' : undefined}
               onClick={() => onJump(line.startSeconds)}
-              className={`focus-ring motion-watch-control w-full rounded-2xl border px-3 py-2 text-left ${
-                active
-                  ? 'border-[color:color-mix(in_srgb,var(--accent-secondary),transparent_34%)] bg-[color:color-mix(in_srgb,var(--accent-secondary),transparent_84%)]'
-                  : 'border-transparent bg-[color:var(--surface-muted)] hover:border-[var(--border-subtle)]'
-              }`}
+              className="focus-ring motion-watch-control flex min-h-11 w-full items-start gap-2 rounded-control p-2 text-start hover:bg-[var(--hover-surface)] aria-[current=true]:bg-[var(--hover-accent-soft)]"
             >
-              <p className="text-xs text-[var(--text-secondary)]">{formatTimestamp(line.startSeconds)}</p>
-              <p className="mt-1 text-sm text-[var(--text-primary)]">{line.text}</p>
+              <span dir="ltr" className={`shrink-0 pt-0.5 text-xs font-semibold tabular-nums ${active ? 'text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]'}`}>
+                {formatTimestamp(line.startSeconds)}
+              </span>
+              <bdi className="ugc-text min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere]">{line.text}</bdi>
             </button>
           );
         })}
-        </div>
-      )}
-
-      {collapsed && (
-        <p className="motion-watch-status text-xs text-[var(--text-secondary)]">Collapsed</p>
-      )}
+      </div>
     </SurfaceCard>
   );
 }

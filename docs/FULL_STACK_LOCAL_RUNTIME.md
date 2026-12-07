@@ -57,7 +57,6 @@ Services:
 
 - `postgres`
 - `redis`
-- `minio`
 - `api`
 - `frontend`
 
@@ -66,7 +65,7 @@ Host requirements:
 - Windows 11 or a working Linux/WSL development environment.
 - Docker Desktop with WSL2 integration on Windows.
 - Git, PowerShell, Python 3.10+, Node.js 20+, and npm for local tool checks.
-- Ports `3000`, `8000`, `5432`, `6379`, `9000`, and `9001` available.
+- Ports `3000`, `8000`, `5432`, and `6379` available for the default mappings.
 
 Expected health checks:
 
@@ -121,7 +120,7 @@ Backend-only/API smoke checks can exclude the frontend so the Vite container doe
 .\scripts\windows-runtime.ps1 -Profile tts -NoFrontend -Stop
 ```
 
-This keeps API, Postgres, Redis, MinIO, worker, and TTS selected while excluding `frontend`; it still does not select `worker-avatar` unless the `avatar` or `full` profile is requested.
+This keeps API, Postgres, Redis, worker, and TTS selected while excluding `frontend`; it still does not select `worker-avatar` unless the `avatar` or `full` profile is requested.
 
 Known gaps:
 

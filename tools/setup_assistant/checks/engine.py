@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import platform
 import socket
@@ -11,6 +12,9 @@ from pathlib import Path
 from threading import Event
 from typing import Callable
 
+from ..compose import ComposeProject
+from ..services import ServiceController
+from ..runtime import PROFILE_SERVICES
 from ..models import CheckResult, CheckRun, CheckStatus, Profile, SafeAction, Severity
 from ..ollama import OllamaManager
 from ..platforms import platform_checks
@@ -26,8 +30,6 @@ PORTS = {
     8001: "TTS",
     5432: "PostgreSQL",
     6379: "Redis",
-    9000: "MinIO API",
-    9001: "MinIO console",
 }
 def _command_detail(result: CommandResult) -> str:
     return (result.stderr.strip() or result.stdout.strip() or result.error).splitlines()[0] if (
@@ -59,10 +61,10 @@ class CheckEngine:
             ("Repository", lambda: self._repository_checks(validation, system_only)),
             ("Configuration", lambda: self._configuration_checks(repo, profile)),
             ("Docker", lambda: self._docker_checks(repo, profile, full, cancel_event)),
-            ("Ports", lambda: self._port_checks(full)),
+            ("Ports", lambda: self._port_checks(full, repo, profile, cancel_event)),
             ("Profile assets", lambda: self._profile_checks(repo, profile, full)),
             ("Ollama", lambda: self._ollama_checks(repo)),
-            ("Runtime health", lambda: self._health_checks(profile) if full else self._skipped_health()),
+            ("Runtime health", lambda: self._health_checks(repo, profile, cancel_event) if full and repo else self._skipped_health()),
             ("Git summary", lambda: self._git_checks(repo)),
             ("Internet", self._internet_check if internet else self._skipped_internet),
         ]
@@ -129,9 +131,9 @@ class CheckEngine:
                     "Installation & Configuration",
                     CheckStatus.FAILURE,
                     Severity.CRITICAL,
-                    "The selected folder is not a valid TalkingSlides repository.",
-                    technical_details=f"Missing markers: {', '.join(validation.missing_markers)}",
-                    remediation="Choose the repository root rather than a parent or child directory.",
+                    "The selected checkout could not be verified.",
+                    technical_details=validation.revision_issue or f"Missing markers: {', '.join(validation.missing_markers)}",
+                    remediation=validation.revision_issue or "Choose the repository root rather than a parent or child directory.",
                     diagnostic_data={"missing_markers": list(validation.missing_markers)},
                 )
             ]
@@ -360,12 +362,15 @@ class CheckEngine:
                     profile=Profile.AVATAR.value,
                 )
             )
-        compose_file = repository / "infra" / "docker-compose.yml"
-        argv = ["docker", "compose", "-f", os.fspath(compose_file)]
-        if profile is Profile.AVATAR:
-            argv.extend(("--profile", "avatar"))
-        argv.extend(("config", "--quiet"))
-        config = self.runner.run(CommandSpec.create(argv, cwd=repository, timeout_seconds=20), cancel_event)
+        project = ComposeProject(repository)
+        try:
+            argv = project.base()
+            if profile is Profile.AVATAR:
+                argv.extend(("--profile", "avatar"))
+            argv.extend(("config", "--quiet"))
+            config = self.runner.run(project.spec(argv, timeout=20), cancel_event)
+        except (OSError, ValueError) as exc:
+            config = CommandResult(("docker", "compose", "config"), None, None, "", "", 0, error=str(exc))
         results.append(
             self._command_check(
                 "docker.compose_config",
@@ -395,8 +400,7 @@ class CheckEngine:
             },
         )
 
-    @staticmethod
-    def _port_checks(full: bool) -> list[CheckResult]:
+    def _port_checks(self, full, repository, profile, cancel_event) -> list[CheckResult]:
         if not full:
             return [
                 CheckResult(
@@ -408,8 +412,31 @@ class CheckEngine:
                     "Port inspection runs during Full Check.",
                 )
             ]
+        ports = PORTS
+        if repository:
+            project = ComposeProject(repository)
+            try:
+                argv = project.base()
+                if profile is Profile.AVATAR:
+                    argv.extend(("--profile", "avatar"))
+                result = self.runner.run(project.spec([*argv, "config", "--format", "json"], raw=True), cancel_event)
+                if not result.ok:
+                    raise ValueError
+                services = json.loads(result.stdout)["services"]
+                ports = {
+                    int(mapping["published"]): name
+                    for name in PROFILE_SERVICES[profile]
+                    for mapping in services.get(name, {}).get("ports", ())
+                    if mapping.get("protocol", "tcp") == "tcp"
+                    and str(mapping.get("published", "")).isdigit()
+                }
+            except (OSError, ValueError, KeyError, TypeError):
+                return [CheckResult(
+                    "ports.conflicts", "Required ports", "Requirements", CheckStatus.WARNING, Severity.MEDIUM,
+                    "Published ports could not be read from the selected Compose configuration.",
+                )]
         occupied: list[dict[str, object]] = []
-        for port, name in PORTS.items():
+        for port, name in ports.items():
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 sock.settimeout(0.2)
                 if sock.connect_ex(("127.0.0.1", port)) == 0:
@@ -505,40 +532,23 @@ class CheckEngine:
             )
         ]
 
-    @staticmethod
-    def _health_checks(profile: Profile) -> list[CheckResult]:
-        endpoints = [("API readiness", "http://127.0.0.1:8000/api/v1/ready/")]
-        if profile in {Profile.TTS, Profile.AVATAR}:
-            endpoints.append(("TTS readiness", "http://127.0.0.1:8001/ready"))
-        results: list[CheckResult] = []
-        for title, url in endpoints:
-            started = time.monotonic()
-            try:
-                with urllib.request.urlopen(url, timeout=1.5) as response:
-                    status_code = response.status
-                status = CheckStatus.PASS if 200 <= status_code < 400 else CheckStatus.WARNING
-                summary = f"{title} returned HTTP {status_code}."
-                details = ""
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                status_code = None
-                status = CheckStatus.WARNING
-                summary = f"{title} is not reachable."
-                details = str(exc)
-            results.append(
-                CheckResult(
-                    f"health.{title.lower().replace(' ', '_')}",
-                    title,
-                    "Runtime",
-                    status,
-                    Severity.MEDIUM if status is CheckStatus.WARNING else Severity.INFO,
-                    summary,
-                    technical_details=details,
-                    remediation="Start the selected runtime profile or inspect Runtime Status." if status is CheckStatus.WARNING else "",
-                    duration_ms=round((time.monotonic() - started) * 1000),
-                    diagnostic_data={"http_status": status_code},
-                    profile=profile.value,
-                )
-            )
+    def _health_checks(self, repository: Path, profile: Profile, cancel_event) -> list[CheckResult]:
+        controller = ServiceController(repository, self.runner)
+        services = ("api", "tts_service") if profile in {Profile.TTS, Profile.AVATAR} else ("api",)
+        results = []
+        for service in services:
+            snapshot = controller.inspect(service, cancel_event)
+            ready = snapshot.open_ready or snapshot.status is ServiceStatus.HEALTHY
+            results.append(CheckResult(
+                f"health.{service}",
+                snapshot.definition.display_name,
+                "Runtime",
+                CheckStatus.PASS if ready else CheckStatus.WARNING,
+                Severity.INFO if ready else Severity.MEDIUM,
+                snapshot.explanation,
+                remediation="" if ready else "Refresh status for the selected project in Service Control.",
+                profile=profile.value,
+            ))
         return results
 
     @staticmethod

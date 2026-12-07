@@ -1,10 +1,10 @@
 # Windows Installation
 
-This guide sets up TalkingSlides for local development on Windows. TalkingSlides Setup Assistant is the primary setup and System Diagnostics application; existing PowerShell scripts remain as compatibility and runtime adapters. See [SETUP_ASSISTANT.md](SETUP_ASSISTANT.md).
+This guide covers local development on Windows. For the package, its checksum and the first-run sequence, start with [Install TalkingSlides](INSTALL.md). The [Setup Assistant reference](SETUP_ASSISTANT.md) covers service controls and compatibility commands.
 
 ## Current Developer Setup
 
-From source, run read-only System Diagnostics:
+From source, run read-only Health Center checks:
 
 ```text
 python -m tools.setup_assistant check --profile core
@@ -20,6 +20,8 @@ python -m tools.setup_assistant gui
 
 Target-native CI builds `TalkingSlides-Setup.exe` (windowed GUI) and `talkingslides-setup-cli.exe` (CLI companion). The GUI does not require a normal console window. Diagnostics require no administrator privileges. Runtime changes show the exact command and require confirmation.
 
+Run `install-dev.bat -CheckOnly` to inspect source development prerequisites. Run `install-dev.bat` to prepare the source checkout's Python and frontend dependencies. It returns the script exit code. The shortcut uses a process-local PowerShell policy override for the bundled script.
+
 Legacy entry points are retained as deprecated wrappers:
 
 ```powershell
@@ -32,7 +34,6 @@ The default start script launches the core stack:
 
 - `postgres`
 - `redis`
-- `minio`
 - `api`
 - `frontend`
 
@@ -151,7 +152,7 @@ Create a local env file from the template:
 Copy-Item infra\.env.example infra\.env
 ```
 
-Never commit `infra/.env`. The template contains placeholders only. For local development, keep local placeholder values and review [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) before enabling optional providers.
+Never commit `infra/.env`. The template contains placeholders only. For local development, replace required secret placeholders with distinct local values and review [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) before enabling optional providers.
 
 ## Core Stack Start
 
@@ -177,7 +178,6 @@ Access:
 - Frontend: `http://localhost:3000`
 - API: `http://localhost:8000`
 - API readiness: `http://localhost:8000/api/v1/ready/`
-- MinIO console: `http://localhost:9001`
 
 Stop:
 
@@ -187,15 +187,11 @@ Stop:
 
 `windows-runtime.ps1 -Stop` uses `docker compose stop`, not `down`, so Compose volumes, images, and runtime data are preserved.
 
-The older development stop script still has an explicit destructive volume-removal flag. Use it only when you intentionally want to remove Compose volumes:
-
-```powershell
-.\scripts\windows-dev-stop.ps1 -RemoveVolumes
-```
+`windows-dev-start.ps1` and `windows-dev-stop.ps1` use the same checkout-scoped service controller as Setup Assistant. The developer Stop shortcut preserves containers and volumes. Requests to remove volumes are refused.
 
 ## Runtime Wrapper
 
-`scripts/windows-runtime.ps1` remains the Windows profile selector/start wrapper used by TalkingSlides Setup Assistant. `VISUS-VidLab.bat` and `scripts/visus-launcher.ps1` redirect legacy users to the new application.
+`scripts/windows-runtime.ps1` is a separate legacy profile wrapper for its existing development environment. For an assistant-managed project, use Service Control or the assistant CLI with an explicit `--repository` path. `VISUS-VidLab.bat` and `scripts/visus-launcher.ps1` open the assistant.
 
 Common commands:
 
@@ -230,7 +226,7 @@ For backend-only API smoke tests that do not need the Vite frontend, exclude it 
 .\scripts\windows-runtime.ps1 -Profile tts -NoFrontend -Stop
 ```
 
-`-NoFrontend` skips frontend startup, frontend health expectations, and frontend port checks. This avoids the Compose frontend command path that runs `npm install && npm run dev`; API, worker, TTS, database, Redis, and MinIO remain selected. It does not opt into `worker-avatar`.
+`-NoFrontend` skips frontend startup, frontend health expectations, and frontend port checks. This avoids the Compose frontend command path that runs `npm install && npm run dev`; API, worker, TTS, database, and Redis remain selected. It does not opt into `worker-avatar`.
 
 Access:
 

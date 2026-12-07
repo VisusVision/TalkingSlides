@@ -31,6 +31,7 @@ import SurfaceCard from '../components/ui/SurfaceCard';
 import { usePageLoading } from '../components/ui/PageLoading';
 import AvatarCaptureWizard from '../components/avatar/AvatarCaptureWizard';
 import VoiceManager from '../components/avatar/VoiceManager';
+import { useAvatarPreviewUrl } from '../components/avatar/useAvatarPreviewUrl';
 import { featureEnabled, featureReason, useCapabilities } from '../lib/capabilities';
 import { avatarChecklistItems, normalizeAvatarSetupStatus } from '../utils/avatarSetupStatus';
 
@@ -182,16 +183,6 @@ function profileVisual(payload) {
     : image
       ? { type: 'image', url: toAbsoluteMediaUrl(image) }
       : null;
-}
-
-function previewUrl(payload) {
-  const profile = payload?.profile || {};
-  return toAbsoluteMediaUrl(
-    profile.avatar_preview_video
-    || profile.avatar_last_preview_path
-    || payload?.avatar_summary?.last_preview_path
-    || '',
-  );
 }
 
 function qualityScore(signal) {
@@ -391,7 +382,7 @@ export default function Avatar({ user }) {
   const setupStatus = useMemo(() => normalizeAvatarSetupStatus(profilePayload || {}), [profilePayload]);
   const checklist = useMemo(() => avatarChecklistItems(setupStatus), [setupStatus]);
   const visual = useMemo(() => profileVisual(profilePayload), [profilePayload]);
-  const currentPreviewUrl = useMemo(() => previewUrl(profilePayload), [profilePayload]);
+  const currentPreviewUrl = useAvatarPreviewUrl(user?.id, profilePayload);
   const hasAvatar = Boolean(visual || setupStatus.checklist.portrait_uploaded);
 
   const openSetup = () => {

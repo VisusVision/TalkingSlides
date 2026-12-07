@@ -1,5 +1,6 @@
 from django.urls import path
 
+from .visual_outage_views import ProjectVisualOutageReviewView, StaffVisualOutageReviewView
 from .views import (
     AdminModerationReviewRequestApproveView,
     AdminModerationReviewRequestDetailView,
@@ -20,6 +21,20 @@ from .views import (
 )
 
 urlpatterns = [
+    path("projects/<int:project_id>/visual-outage-review/", ProjectVisualOutageReviewView.as_view()),
+    path("admin/projects/<int:project_id>/visual-outage-reviews/<int:review_id>/", StaffVisualOutageReviewView.as_view()),
+    path(
+        "admin/projects/<int:project_id>/visual-outage-reviews/<int:review_id>/assets/<int:asset_index>/",
+        StaffVisualOutageReviewView.as_view(http_method_names=["get", "options"]),
+    ),
+    path(
+        "admin/projects/<int:project_id>/visual-outage-reviews/<int:review_id>/source/",
+        StaffVisualOutageReviewView.as_view(http_method_names=["get", "options"]), {"evidence": "source"},
+    ),
+    path(
+        "admin/projects/<int:project_id>/visual-outage-reviews/<int:review_id>/evidence/",
+        StaffVisualOutageReviewView.as_view(http_method_names=["get", "options"]), {"evidence": "notes"},
+    ),
     path(
         "admin/moderation/review-requests/",
         AdminModerationReviewRequestListView.as_view(),

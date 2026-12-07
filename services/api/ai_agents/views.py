@@ -39,6 +39,7 @@ from ai_agents.serializers import (
     moderation_report_payload,
     moderation_summary_payload,
 )
+from core.draft_concurrency import revision_matches
 from core.notifications import notify_publisher_moderation_action
 from core.models import Project
 
@@ -116,6 +117,9 @@ class ProjectModerationSummaryView(APIView):
         if not can_manage_project_moderation(request.user, project):
             return Response({"error": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
         payload = moderation_summary_payload(project, include_admin_fields=is_staff_user(request.user))
+        from ai_agents.visual_outage_views import status_payload
+
+        payload["visual_render"] = {**status_payload(project), "draft_revision": project.draft_revision}
         return Response(payload, status=status.HTTP_200_OK)
 
 
@@ -135,6 +139,22 @@ class ProjectModerationPreviewView(APIView):
             .first()
         )
         if finding is None:
+            raise Http404
+
+        from ai_agents.models import VisualOutageReview
+        from ai_agents.visual_outage_review import VisualReviewRefused, current_material
+
+        exact_review = VisualOutageReview.objects.select_related("run").filter(project=project, run=finding.run).first()
+        if exact_review:
+            try:
+                manifest, content = current_material(project, exact_review, completed=not project.draft_data)
+            except VisualReviewRefused as exc:
+                raise Http404 from exc
+            page_key = (finding.location or {}).get("page_key")
+            for scene, raw in zip(manifest["scenes"], content, strict=True):
+                if scene["key"] == page_key:
+                    from django.http import HttpResponse
+                    return HttpResponse(raw, content_type="image/png", headers={"Cache-Control": "private, no-store"})
             raise Http404
 
         full_path = _moderation_preview_file(project, finding)
@@ -277,13 +297,14 @@ class ProjectModerationRescanView(APIView):
 class ProjectModerationAdminReviewRequestView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, project_id: int):
-        project = _get_project(project_id)
+        project = Project.objects.select_for_update().filter(pk=project_id).first()
         if project is None:
             return Response({"error": "Project not found."}, status=status.HTTP_404_NOT_FOUND)
         if not can_manage_project_moderation(request.user, project):
             return Response({"error": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
-        if project.admin_review_requests.filter(status="open").exists():
+        if project.admin_review_requests.filter(status="open", draft_revision=project.draft_revision).exists():
             return Response(
                 {"error": "A review request is already open. Please wait for an admin response."},
                 status=status.HTTP_409_CONFLICT,
@@ -316,6 +337,7 @@ class ProjectModerationAdminReviewRequestView(APIView):
             review = AdminReviewRequest.objects.create(
                 project=project,
                 run_id=project.last_moderation_run_id,
+                draft_revision=project.draft_revision,
                 requested_by=request.user if request.user and request.user.is_authenticated else None,
                 publisher_message=serializer.validated_data.get("message", ""),
                 status="open",
@@ -351,6 +373,7 @@ class ProjectModerationReportView(APIView):
         dedupe_since = timezone.now() - REPORT_DEDUPE_WINDOW
 
         with transaction.atomic():
+            project = Project.objects.select_for_update().get(pk=project.pk)
             existing = (
                 ModerationReport.objects.select_for_update()
                 .select_related("project", "publisher", "reporter", "reviewed_by", "admin_review_request")
@@ -369,7 +392,7 @@ class ProjectModerationReportView(APIView):
 
             review = (
                 AdminReviewRequest.objects.select_for_update()
-                .filter(project=project, status="open")
+                .filter(project=project, status="open", draft_revision=project.draft_revision)
                 .order_by("-created_at", "-id")
                 .first()
             )
@@ -378,6 +401,7 @@ class ProjectModerationReportView(APIView):
                 review = AdminReviewRequest.objects.create(
                     project=project,
                     run_id=project.last_moderation_run_id,
+                    draft_revision=project.draft_revision,
                     requested_by=request.user,
                     publisher_message=review_message,
                     status="open",
@@ -1394,6 +1418,8 @@ def _admin_project_action_response(request, *, project_id: int, forced_action: s
 
     with transaction.atomic():
         project = Project.objects.select_for_update().get(pk=project.id)
+        if action == "approve" and request.user.pk == project.user_id:
+            return Response({"error": "Publishers cannot approve their own lesson."}, status=403)
         previous_status = str(project.moderation_status or "")
         new_status = previous_status
         message = ""
@@ -1407,6 +1433,20 @@ def _admin_project_action_response(request, *, project_id: int, forced_action: s
         )
 
         if action == "approve":
+            has_visual_review = project.visual_outage_reviews.exists()
+            if (project.draft_revision or has_visual_review or request.headers.get("X-Draft-Revision") is not None) and not revision_matches(
+                request, project.draft_revision,
+            ):
+                return Response({"code": "stale_publication_review", "error": "Read the current lesson revision first."}, status=409)
+            if has_visual_review:
+                from ai_agents.visual_outage_review import VisualReviewRefused, check_publication_render
+
+                try:
+                    check_publication_render(project, require_publication_decision=False)
+                except VisualReviewRefused as exc:
+                    return Response({"code": exc.code, "error": "The current render is not ready for publication review."}, status=409)
+                summary["visual_publication_review_revision"] = project.draft_revision
+            summary["publication_review_revision"] = project.draft_revision
             new_status = "admin_approved"
             message = "Admin approved this lesson for publishing."
         elif action == "block":
@@ -1485,7 +1525,7 @@ def _admin_project_action_response(request, *, project_id: int, forced_action: s
         )
 
         if action == "approve":
-            AdminReviewRequest.objects.filter(project=project, status="open").update(
+            AdminReviewRequest.objects.filter(project=project, status="open", draft_revision=project.draft_revision).update(
                 status="approved",
                 reviewed_by=request.user,
                 reviewed_at=now,
@@ -1836,6 +1876,8 @@ def _complete_admin_review_request(
     serializer.is_valid(raise_exception=True)
 
     with transaction.atomic():
+        project_id = AdminReviewRequest.objects.filter(pk=review_id).values_list("project_id", flat=True).first()
+        project = Project.objects.select_for_update().filter(pk=project_id).first()
         review = (
             AdminReviewRequest.objects.select_for_update()
             .filter(pk=int(review_id))
@@ -1849,15 +1891,29 @@ def _complete_admin_review_request(
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if project is None:
+            return Response({"error": "Review project not found."}, status=404)
+        if request.user.pk == project.user_id:
+            return Response({"error": "Publishers cannot decide their own review."}, status=403)
+        if decision_status == "approved" and review.draft_revision != project.draft_revision:
+            return Response({"code": "stale_publication_review", "error": "Open a new review for the current revision."}, status=409)
+
+        if decision_status == "approved" and project.visual_outage_reviews.exists():
+            from ai_agents.visual_outage_review import VisualReviewRefused, check_publication_render
+
+            try:
+                check_publication_render(project, require_publication_decision=False)
+            except VisualReviewRefused as exc:
+                return Response({"code": exc.code, "error": "The current render is not ready for publication review."}, status=409)
+
         now = timezone.now()
-        previous_status = str(review.project.moderation_status or "")
+        previous_status = str(project.moderation_status or "")
         review.status = decision_status
         review.reviewed_by = request.user
         review.reviewed_at = now
         review.admin_response = serializer.validated_data.get("admin_response", "")
         review.save(update_fields=["status", "reviewed_by", "reviewed_at", "admin_response"])
 
-        project = review.project
         project.moderation_status = project_moderation_status
         summary = project.moderation_summary if isinstance(project.moderation_summary, dict) else {}
         manual_action = "approve" if decision_status == "approved" else "block"
@@ -1876,6 +1932,10 @@ def _complete_admin_review_request(
                 "moderation_blocked_until_review": decision_status != "approved",
             }
         )
+        if decision_status == "approved":
+            summary["publication_review_revision"] = project.draft_revision
+            if project.visual_outage_reviews.exists():
+                summary["visual_publication_review_revision"] = project.draft_revision
         project.moderation_summary = summary
         project.manual_moderation_status = _manual_status_for_action(manual_action)
         project.manual_moderation_reason = review.admin_response

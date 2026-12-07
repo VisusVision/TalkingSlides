@@ -8,31 +8,30 @@
 :root {
   color-scheme: light;
 
-  --bg: #f9f9ff;
-  --surface: #f9f9ff;
-  --surface-container: #ededf3;
-  --surface-container-low: #f3f3f9;
-  --surface-container-high: #e8e8ed;
-  --surface-container-highest: #e2e2e8;
+  --bg: #f5f3fa;
+  --surface: #ffffff;
+  --surface-container: #ffffff;
+  --surface-container-low: #f8f6fc;
+  --surface-container-high: #f0edf7;
+  --surface-container-highest: #eae5f4;
   --surface-container-lowest: #ffffff;
 
   --surface-elevated: var(--surface-container);
   --surface-muted: var(--surface-container-high);
 
   --outline-variant: #cbc3d7;
-  --outline: #746d7f;
-  --border-subtle: rgba(203, 195, 215, 0.7);
+  --outline: #6e637a;
+  --border-subtle: #dfd8eb;
 
-  --text-primary: #1a1c20;
-  --text-secondary: #494454;
-  --accent-primary: #6b38d4;
+  --text-primary: #19142d;
+  --text-secondary: #4b445f;
   --accent-secondary: #0058be;
   --accent-inverse: #ffffff;
-  --accent-gradient: linear-gradient(135deg, #8b5cf6, #3b82f6);
+  --accent-gradient: linear-gradient(125deg, var(--accent-primary), var(--accent-strong));
 
   --hover-surface: #e8e8ed;
-  --hover-surface-strong: #e2e2e8;
-  --hover-accent-soft: rgba(107, 56, 212, 0.1);
+  --hover-surface-strong: #f3eefc;
+  --hover-accent-soft: color-mix(in srgb, var(--accent-primary), transparent 91%);
 
   --glass-overlay: rgba(232, 232, 237, 0.6);
   --glass-stroke: rgba(203, 195, 215, 0.45);
@@ -65,7 +64,7 @@
   --scroll-thumb: #cbc3d7;
   --scroll-thumb-hover: #7b7486;
 
-  --bg-surface: var(--surface-container-low);
+  --bg-surface: var(--surface-container);
   --bg-elevated: var(--surface-container);
 
   --space-0: 0;
@@ -119,8 +118,8 @@
   --icon-size-md: 1.25rem;
   --icon-size-lg: 1.5rem;
 
-  --font-sans: 'Inter', sans-serif;
-  --font-display: 'Manrope', sans-serif;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-display: 'Manrope', 'Inter', system-ui, sans-serif;
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
@@ -136,30 +135,29 @@
 .dark {
   color-scheme: dark;
 
-  --bg: #111317;
-  --surface: #111317;
-  --surface-container: #1e2024;
-  --surface-container-low: #1a1c20;
-  --surface-container-high: #282a2e;
-  --surface-container-highest: #333539;
-  --surface-container-lowest: #0c0e12;
+  --bg: #15121f;
+  --surface: #15121f;
+  --surface-container: #231e31;
+  --surface-container-low: #19142d;
+  --surface-container-high: #2c263c;
+  --surface-container-highest: #383049;
+  --surface-container-lowest: #100d18;
 
   --surface-elevated: var(--surface-container);
   --surface-muted: var(--surface-container-high);
 
-  --outline-variant: #494454;
-  --outline: #958ea0;
+  --outline-variant: #4b445f;
+  --outline: #b4aac4;
   --border-subtle: rgba(73, 68, 84, 0.5);
 
-  --text-primary: #e2e2e8;
+  --text-primary: #f3eefc;
   --text-secondary: #cbc3d7;
-  --accent-primary: #d0bcff;
   --accent-secondary: #adc6ff;
-  --accent-inverse: #3c0091;
+  --accent-inverse: #191026;
 
   --hover-surface: rgba(255, 255, 255, 0.05);
   --hover-surface-strong: rgba(255, 255, 255, 0.1);
-  --hover-accent-soft: rgba(208, 188, 255, 0.1);
+  --hover-accent-soft: color-mix(in srgb, var(--accent-primary), transparent 87%);
 
   --glass-overlay: rgba(30, 32, 36, 0.86);
   --glass-stroke: rgba(149, 142, 160, 0.28);
@@ -179,18 +177,18 @@
   --modal-backdrop: rgba(12, 14, 18, 0.74);
   --video-stage-bg: var(--surface-container-lowest);
 
-  --media-text-on-image: #e2e2e8;
+  --media-text-on-image: #f3eefc;
   --media-pill-bg: rgba(17, 19, 23, 0.62);
   --hero-image-overlay: linear-gradient(to top, rgba(17, 19, 23, 1), rgba(17, 19, 23, 0.4), transparent);
-  --hero-fallback: #1a1c20;
+  --hero-fallback: #19142d;
   --card-image-overlay: linear-gradient(to top, rgba(17, 19, 23, 0.86), rgba(17, 19, 23, 0.2));
-  --card-fallback: #1a1c20;
+  --card-fallback: #19142d;
   --browse-image-overlay: linear-gradient(to top, rgba(17, 19, 23, 0.86), rgba(17, 19, 23, 0.2));
-  --browse-fallback: #1a1c20;
+  --browse-fallback: #19142d;
 
-  --scroll-track: #111317;
-  --scroll-thumb: #333539;
-  --scroll-thumb-hover: #494454;
+  --scroll-track: #15121f;
+  --scroll-thumb: #383049;
+  --scroll-thumb-hover: #4b445f;
 
   --bg-surface: var(--surface-container-low);
   --bg-elevated: var(--surface-container);
@@ -201,6 +199,74 @@
   --shadow-lg: 0 22px 52px rgba(0, 0, 0, 0.34);
   --shadow-dialog: 0 30px 76px rgba(0, 0, 0, 0.42);
   --shadow-focus: 0 0 0 3px color-mix(in srgb, var(--accent-primary), transparent 68%);
+}
+
+/* The color pair is shared by text, focus, primary actions and the Settings swatches. */
+:root,
+[data-accent="violet"] {
+  --accent-primary: #6336bf;
+  --accent-strong: #4e25a3;
+}
+
+[data-accent="indigo"] {
+  --accent-primary: #3e48ac;
+  --accent-strong: #303991;
+}
+
+[data-accent="teal"] {
+  --accent-primary: #066761;
+  --accent-strong: #065958;
+}
+
+[data-accent="emerald"] {
+  --accent-primary: #19683f;
+  --accent-strong: #115331;
+}
+
+[data-accent="rose"] {
+  --accent-primary: #a22b57;
+  --accent-strong: #842046;
+}
+
+[data-accent="amber"] {
+  --accent-primary: #894d10;
+  --accent-strong: #713b0a;
+}
+
+.dark,
+.dark [data-accent="violet"] {
+  --accent-primary: #d4c1ff;
+  --accent-strong: #bb9efa;
+}
+
+.dark[data-accent="indigo"],
+.dark [data-accent="indigo"] {
+  --accent-primary: #bfc8ff;
+  --accent-strong: #a2afff;
+}
+
+.dark[data-accent="teal"],
+.dark [data-accent="teal"] {
+  --accent-primary: #7addd4;
+  --accent-strong: #55c6bd;
+}
+
+.dark[data-accent="emerald"],
+.dark [data-accent="emerald"] {
+  --accent-primary: #a0e7b8;
+  --accent-strong: #77cc99;
+}
+
+.dark[data-accent="rose"],
+.dark [data-accent="rose"] {
+  --accent-primary: #ffc0d8;
+  --accent-strong: #f5a1c2;
+}
+
+.dark[data-accent="amber"],
+.dark [data-accent="amber"] {
+  --accent-primary: #f9d29b;
+  --accent-strong: #edb972;
 }
 
 @layer base {
@@ -225,7 +291,7 @@
 @layer components {
   .display-lg {
     font-family: var(--font-display);
-    font-size: clamp(2rem, 3.5vw, 3.6rem);
+    font-size: clamp(1.875rem, 3vw, 3rem);
     font-weight: 800;
     letter-spacing: -0.04em;
     line-height: 1.06;
@@ -257,7 +323,7 @@
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--outline);
+    color: var(--text-secondary);
   }
 
   .token-surface {
@@ -330,6 +396,36 @@
     transition-property: background-color, border-color, color, box-shadow, filter, opacity, transform;
     transition-duration: var(--duration-fast);
     transition-timing-function: var(--ease-standard);
+  }
+
+  .feature-wash {
+    background:
+      radial-gradient(ellipse at 90% 100%, color-mix(in srgb, var(--accent-primary), transparent 83%), transparent 70%),
+      linear-gradient(128deg, var(--surface-container-low), var(--surface-elevated) 55%, var(--hover-accent-soft));
+  }
+
+  [dir="rtl"] .feature-wash {
+    background:
+      radial-gradient(ellipse at 10% 100%, color-mix(in srgb, var(--accent-primary), transparent 83%), transparent 70%),
+      linear-gradient(232deg, var(--surface-container-low), var(--surface-elevated) 55%, var(--hover-accent-soft));
+  }
+
+  .accent-swatch {
+    display: grid;
+    place-items: center;
+    color: var(--accent-inverse);
+    background: linear-gradient(125deg, var(--accent-primary), var(--accent-strong));
+  }
+
+  .header-icon {
+    @apply focus-ring motion-interactive grid size-11 place-items-center rounded-control;
+    color: var(--text-secondary);
+  }
+
+  .header-icon:hover,
+  .header-icon[aria-expanded="true"] {
+    background: var(--hover-accent-soft);
+    color: var(--accent-primary);
   }
 
   .motion-fade {
@@ -435,6 +531,28 @@
     animation: motion-fade var(--duration-fast) var(--ease-out) both;
   }
 
+  .watch-progress {
+    appearance: none;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    color: var(--accent-primary);
+    background: var(--surface-container-highest);
+  }
+
+  .watch-progress::-webkit-progress-bar {
+    background: var(--surface-container-highest);
+  }
+
+  .watch-progress::-webkit-progress-value {
+    border-radius: inherit;
+    background: var(--accent-primary);
+  }
+
+  .watch-progress::-moz-progress-bar {
+    border-radius: inherit;
+    background: var(--accent-primary);
+  }
+
   .motion-watch-player {
     animation: motion-fade var(--duration-fast) var(--ease-out) both;
   }
@@ -463,6 +581,10 @@
 
   .motion-watch-buffering-dot {
     animation: motion-watch-pulse var(--duration-slow) var(--ease-in-out) infinite;
+  }
+
+  .ugc-text {
+    unicode-bidi: plaintext;
   }
 
   .cinematic-fade {

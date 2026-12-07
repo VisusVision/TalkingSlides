@@ -224,7 +224,6 @@ export function ToastProvider({ children, maxVisible = TOAST_LIMIT, className = 
       {children}
       <div
         className={joinClasses('visus-toast-viewport', className)}
-        aria-label="Notifications"
       >
         {visibleToasts.map((item) => (
           <ToastItem key={item.id} item={item} onDismiss={toast.dismiss} />

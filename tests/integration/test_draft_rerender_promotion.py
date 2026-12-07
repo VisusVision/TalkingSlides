@@ -21,7 +21,7 @@ django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
 from django.test.utils import override_settings  # noqa: E402
-from rest_framework.test import APIClient  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractClient as APIClient  # noqa: E402
 
 from core import views  # noqa: E402
 from core.drafts import promote_project_draft  # noqa: E402
@@ -426,7 +426,8 @@ def test_draft_finalize_uses_unique_artifact_path_and_preserves_old_public_file(
     old_path.parent.mkdir(parents=True)
     old_path.write_bytes(b"old-public-video")
     _save_draft_text(project, page, "New safe draft text")
-    new_job = Job.objects.create(project=project, job_type="video_export", status="running", progress=10)
+    project.refresh_from_db()
+    new_job = Job.objects.create(project=project, job_type="video_export", status="running", progress=10, draft_revision=project.draft_revision)
     part_path = tmp_path / "parts" / "part_001.mp4"
     part_path.parent.mkdir(parents=True)
     part_path.write_bytes(b"part")
@@ -486,7 +487,7 @@ def test_draft_finalize_uses_unique_artifact_path_and_preserves_old_public_file(
         "avatar_motion_validation": {},
     }
 
-    result = worker_tasks.concat_and_finalize.run([render_result], str(project.id), True)
+    result = worker_tasks.concat_and_finalize.run([render_result], str(project.id), True, job_id=new_job.id)
 
     old_job.refresh_from_db()
     new_job.refresh_from_db()

@@ -61,12 +61,14 @@ Write-Section "Required tools"
 
 if (Test-CommandAvailable "git") {
     & git --version
+    if ($LASTEXITCODE -ne 0) { Add-Failure "Git version check failed." }
 } else {
     Add-Failure "Git was not found. Install Git for Windows and reopen PowerShell."
 }
 
 if (Test-CommandAvailable "docker") {
     & docker --version
+    if ($LASTEXITCODE -ne 0) { Add-Failure "Docker version check failed." }
     & docker compose version
     if ($LASTEXITCODE -ne 0) {
         Add-Failure "Docker Compose was not available. Install/start Docker Desktop with Compose v2."
@@ -77,18 +79,21 @@ if (Test-CommandAvailable "docker") {
 
 if (Test-CommandAvailable "node") {
     & node --version
+    if ($LASTEXITCODE -ne 0) { Add-Failure "Node.js version check failed." }
 } else {
     Add-Failure "Node.js was not found. Install Node.js 20+."
 }
 
 if (Test-CommandAvailable "npm") {
     & npm --version
+    if ($LASTEXITCODE -ne 0) { Add-Failure "npm version check failed." }
 } else {
     Add-Failure "npm was not found. Install Node.js 20+."
 }
 
 if (Test-CommandAvailable "python") {
     & python --version
+    if ($LASTEXITCODE -ne 0) { Add-Failure "Python version check failed." }
 } else {
     Add-Failure "Python was not found. Install Python 3.10+ and ensure it is on PATH."
 }
@@ -111,6 +116,7 @@ Write-Section "Python virtual environment"
 
 if (Test-Path $VenvPython) {
     & $VenvPython --version
+    if ($LASTEXITCODE -ne 0) { Add-Failure "Repository Python version check failed." }
 } elseif ($CheckOnly) {
     Add-Warning "Repo venv is missing. Setup would create .venv."
 } elseif (Test-CommandAvailable "python") {
@@ -184,8 +190,10 @@ if (Test-Path $FrontendDir) {
 
 Write-Section "Docker Compose"
 
-if (Test-CommandAvailable "docker") {
-    & docker compose -f (Join-Path $RepoRoot "infra\docker-compose.yml") config *> $null
+$ComposeFile = Join-Path $RepoRoot "infra\docker-compose.yml"
+$EnvFile = Join-Path $RepoRoot "infra\.env"
+if ((Test-CommandAvailable "docker") -and (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+    & docker compose --project-directory (Split-Path $ComposeFile) --env-file $EnvFile -f $ComposeFile config --quiet *> $null
     if ($LASTEXITCODE -eq 0) {
         Write-Host "Docker Compose config parsed successfully."
     } else {
@@ -221,3 +229,4 @@ if ($Failures.Count -gt 0) {
 }
 
 Write-Host "Setup check completed."
+exit 0

@@ -1,3 +1,5 @@
+import { localizeServiceMessage } from '../i18n/ux2';
+import { useI18n } from '../i18n/I18nProvider';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -5,15 +7,20 @@ import {
   BookOpenText,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Eye,
   EyeOff,
   FileText,
   ImagePlus,
   LayoutPanelTop,
+  PanelRightOpen,
   LogIn,
+  MoreHorizontal,
   RefreshCcw,
   Save,
+  Send,
   Sparkles,
   Trash2,
   Upload,
@@ -24,6 +31,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   createProject,
   deleteProject,
+  designerSelectionPath,
   discardProjectDraft,
   analyzeProjectLessonIntelligence,
   applyProjectBackgroundToAll,
@@ -45,6 +53,8 @@ import {
   removeTranscriptPageBackground,
   rerenderProjectAvatar,
   rerenderProject,
+  requestVisualOutageReview,
+  approveModerationReviewRequest,
   rescanProjectModeration,
   transcriptPageAction,
   updateTranscriptPageScene,
@@ -57,21 +67,25 @@ import {
   uploadTranscriptPageBackground,
   updateProjectAvatarVisible,
 } from '../api';
-import { canAccessStudio, isStaffOrAdmin } from '../lib/auth';
+import { canAccessStudio, isStaffOrAdmin, normalizeUserRole } from '../lib/auth';
 import { avatarRuntimeStatusMessage } from '../utils/avatarRuntimeSettings';
 import { adminReviewBackLabel, visualModerationRerenderMessage } from '../utils/studioModeration';
 import Button from '../components/ui/Button';
+import Dialog from '../components/ui/Dialog';
 import SurfaceCard from '../components/ui/SurfaceCard';
 import Badge from '../components/ui/Badge';
 import TaskStatus from '../components/ui/TaskStatus';
 import { usePageLoading } from '../components/ui/PageLoading';
 import { toast } from '../components/ui/Toast';
+import AuthenticatedMediaThumbnail from '../components/studio/AuthenticatedMediaThumbnail';
 import CreateLessonModal from '../components/studio/CreateLessonModal';
+import DesignerComparison from '../components/studio/DesignerComparison';
 import PlaylistManager from '../components/studio/PlaylistManager';
 import TranscriptEditorPanel from '../components/studio/TranscriptEditorPanel';
 import TtsSettingsPanel from '../components/studio/TtsSettingsPanel';
 import {
   StudioInspectorHeading,
+  StudioDetailDisclosure,
   StudioInspectorSection,
   StudioMoreActionsLabel,
   StudioSaveStatus,
@@ -91,7 +105,7 @@ import { featureEnabled, useCapabilities } from '../lib/capabilities';
 import { onRouteReset, safeInternalReturnTo } from '../utils/routeSession';
 
 const LESSON_TABS = ['overview', 'transcript', 'slides'];
-const EDITOR_PANELS = ['transcript', 'slides', 'moderation', 'intelligence', 'notes', 'tts'];
+const EDITOR_PANELS = ['slides', 'transcript', 'tts', 'moderation', 'notes', 'intelligence'];
 const SOURCE_TYPES_ACCEPT = '.pptx,.pdf,.docx,.txt,.png,.jpg,.jpeg,.webp,.gif';
 const STUDIO_POLL_INTERVAL_MS = 4000;
 const LESSON_INTELLIGENCE_ENHANCEMENT_POLL_INTERVAL_MS = 6000;
@@ -265,11 +279,6 @@ function normalizedStatus(value) {
   return String(value || '').trim().toLowerCase();
 }
 
-function timestampMs(value) {
-  const timestamp = Date.parse(String(value || ''));
-  return Number.isFinite(timestamp) ? timestamp : null;
-}
-
 function formatEditorSaveTime(date = new Date()) {
   return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
 }
@@ -285,25 +294,6 @@ function eventTargetAcceptsTextInput(target) {
     || tagName === 'select'
     || element.closest?.('[contenteditable="true"]'),
   );
-}
-
-function currentManualApprovalCoversDraft(project, draftMetadata) {
-  const manualStatus = normalizedStatus(project?.manual_moderation_status);
-  const moderationStatus = normalizedStatus(project?.moderation_status);
-  if (manualStatus !== 'approved' && moderationStatus !== 'admin_approved') return false;
-  const manualAt = timestampMs(project?.manual_moderation_at);
-  if (manualAt === null) return false;
-  const moderation = draftMetadata?.moderation && typeof draftMetadata.moderation === 'object'
-    ? draftMetadata.moderation
-    : {};
-  const draftTimes = [
-    draftMetadata?.moderation_failed_at,
-    draftMetadata?.updated_at,
-    draftMetadata?.created_at,
-    moderation?.changed_at,
-    moderation?.completed_at,
-  ].map(timestampMs).filter((value) => value !== null);
-  return draftTimes.length > 0 && draftTimes.every((value) => value <= manualAt);
 }
 
 function projectLatestJobStatus(project) {
@@ -797,9 +787,25 @@ function projectModerationStatus(project, moderation = null) {
   return rawStatus;
 }
 
-function moderationStatusLabel(status) {
+const MODERATION_LABEL_KEYS = {
+  approved: 'approved',
+  admin_approved: 'adminApproved',
+  admin_rejected: 'adminRejected',
+  pending: 'pending',
+  needs_admin_review: 'needsReview',
+  revision_required: 'revisionRequired',
+  not_scanned: 'notScanned',
+  failed: 'failed',
+  block: 'blocked',
+  blocked: 'blocked',
+  allow: 'allowed',
+  warn: 'warn',
+};
+
+function moderationStatusLabel(status, t) {
   const normalized = String(status || 'not_scanned').trim().toLowerCase();
-  return MODERATION_STATUS_LABELS[normalized] || normalized.replace(/_/g, ' ');
+  const key = MODERATION_LABEL_KEYS[normalized];
+  return key ? t('ux2.' + key) : MODERATION_STATUS_LABELS[normalized] || normalized.replace(/_/g, ' ');
 }
 
 function moderationStatusTone(status) {
@@ -1310,20 +1316,23 @@ function visualScanUnavailableMessage(warning) {
   return `${findingReasonTitle(issue) || 'Visual safety scan unavailable'}. ${visualIssueStatusLabel(issue) || 'Needs admin review'}.`;
 }
 
-function sceneModerationWarningMessage(warning) {
+function sceneWarningOnlyProviderOutage(warning) {
+  return Boolean(warning?.findings?.length && warning.findings.every(isProviderUnavailableVisualIssue));
+}
+
+function sceneModerationWarningMessage(warning, t) {
   if (warning?.state === 'pending') {
-    return 'Visual scan pending';
+    return t('ux2.scanPending');
   }
-  const unavailableMessage = visualScanUnavailableMessage(warning);
-  if (unavailableMessage) return unavailableMessage;
+  if (sceneWarningOnlyProviderOutage(warning)) return t('studio.visualRender_provider_unavailable');
   const fields = Array.isArray(warning?.fields) ? warning.fields : [];
   if (fields.includes('background')) {
-    return 'This scene background was blocked by visual moderation. Replace it before publishing.';
+    return t('ux2.visualBlocked');
   }
   if (fields.includes('slide_image')) {
-    return 'This slide image was blocked by visual moderation. Replace it before publishing.';
+    return t('ux2.slideImageBlocked');
   }
-  return 'This slide has a moderation finding.';
+  return t('ux2.slideModerationFinding');
 }
 
 function findingMetaLabel(finding) {
@@ -1431,13 +1440,13 @@ function visualIssueKey(issue, index) {
   return `${issue?.asset_kind || findingAssetKind(issue)}-${issue?.object_id || issue?.page_key || issue?.timestamp_seconds || index}`;
 }
 
-function publishAvailabilityLabel(moderation, canPublish) {
-  if (canPublish) return 'Publish allowed';
-  if (moderation?.publish_blocked_by_moderation) return 'Publish blocked by moderation';
+function publishAvailabilityLabel(moderation, canPublish, t) {
+  if (canPublish) return t('ux2.publishAllowed');
+  if (moderation?.publish_blocked_by_moderation) return t('ux2.publishBlocked');
   const reason = String(moderation?.publish_block_reason || moderation?.publish_block?.reason || '').trim();
-  if (reason === 'render_not_ready') return 'Waiting for render';
-  if (reason === 'draft_render_required') return 'Rerender required';
-  return 'Publish unavailable';
+  if (reason === 'render_not_ready') return t('ux2.waitRender');
+  if (reason === 'draft_render_required') return t('ux2.rerenderRequired');
+  return t('ux2.publishUnavailable');
 }
 
 function publishAvailabilityTone(moderation, canPublish) {
@@ -1489,64 +1498,6 @@ function VisualIssuePreview({ issue }) {
       src={blobUrl}
       alt={findingLocationLabel(issue)}
       className="h-16 w-24 shrink-0 rounded-lg object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
-}
-
-function AuthenticatedMediaThumbnail({
-  src,
-  alt,
-  className = 'h-14 w-20 rounded-lg object-cover',
-  fallbackLabel = 'Image unavailable',
-}) {
-  const previewUrl = textValue(src).trim();
-  const [blobUrl, setBlobUrl] = useState('');
-  const [failed, setFailed] = useState(!previewUrl);
-
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl = '';
-    setBlobUrl('');
-    setFailed(!previewUrl);
-    if (!previewUrl) return () => {};
-    if (/^(blob:|data:)/i.test(previewUrl)) {
-      setBlobUrl(previewUrl);
-      setFailed(false);
-      return () => {};
-    }
-    fetchAuthenticatedAssetBlobUrl(previewUrl)
-      .then((url) => {
-        if (cancelled) {
-          if (url) URL.revokeObjectURL(url);
-          return;
-        }
-        objectUrl = url;
-        setBlobUrl(url);
-        setFailed(!url);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [previewUrl]);
-
-  if (failed || !blobUrl) {
-    return (
-      <div className="flex h-14 w-20 items-center justify-center rounded-lg border border-dashed border-[color:var(--border-subtle)] bg-[color:var(--surface-container-high)] px-2 text-center text-[0.65rem] leading-tight text-[var(--text-muted)]">
-        {fallbackLabel}
-      </div>
-    );
-  }
-
-  return (
-    <img
-      src={blobUrl}
-      alt={alt}
-      className={className}
       onError={() => setFailed(true)}
     />
   );
@@ -2099,10 +2050,10 @@ function ttsProviderLabel(settings, copy = null) {
 function sceneTimingLabel(page) {
   const duration = Number(page?.duration_seconds);
   if (Number.isFinite(duration) && duration > 0) return `${duration.toFixed(duration >= 10 ? 0 : 1)}s`;
+  if (page?.start_seconds == null || page?.end_seconds == null || Number(page.end_seconds) <= Number(page.start_seconds)) return '';
   const start = formatSeconds(page?.start_seconds);
   const end = formatSeconds(page?.end_seconds);
-  if (start && end) return `${start}-${end}`;
-  return 'No timing yet';
+  return start && end ? `${start}–${end}` : '';
 }
 
 function firstAvailableUrl(...values) {
@@ -2117,24 +2068,9 @@ const SCENE_TEXT_PREVIEW_BASE_REM = 2.35;
 const AVATAR_LAYOUT_POSITIONS = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right']);
 const AVATAR_LAYOUT_SIZES = new Set(['small', 'medium', 'large']);
 const DEFAULT_AVATAR_LAYOUT = { position: 'top-right', size: 'medium', visible: true };
-const AVATAR_LAYOUT_POSITION_OPTIONS = [
-  { value: '', label: 'Inherit publisher default' },
-  { value: 'top-left', label: 'Top left' },
-  { value: 'top-right', label: 'Top right' },
-  { value: 'bottom-left', label: 'Bottom left' },
-  { value: 'bottom-right', label: 'Bottom right' },
-];
-const AVATAR_LAYOUT_SIZE_OPTIONS = [
-  { value: '', label: 'Inherit publisher default' },
-  { value: 'small', label: 'Small' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'large', label: 'Large' },
-];
-const AVATAR_LAYOUT_VISIBILITY_OPTIONS = [
-  { value: '', label: 'Inherit publisher default' },
-  { value: 'visible', label: 'Visible' },
-  { value: 'hidden', label: 'Hidden' },
-];
+const AVATAR_LAYOUT_POSITION_OPTIONS = ['', 'top-left', 'top-right', 'bottom-left', 'bottom-right'];
+const AVATAR_LAYOUT_SIZE_OPTIONS = ['', 'small', 'medium', 'large'];
+const AVATAR_LAYOUT_VISIBILITY_OPTIONS = ['', 'visible', 'hidden'];
 
 function normalizeAvatarLayoutDefaults(value) {
   const source = plainObject(value) || {};
@@ -2211,13 +2147,9 @@ function resolveAvatarLayout(slideOverride, lessonOverride, publisherDefault) {
   };
 }
 
-function avatarLayoutLabel(field, value) {
-  if (field === 'visible') return value ? 'Visible' : 'Hidden';
-  return String(value || '')
-    .split('-')
-    .filter(Boolean)
-    .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
-    .join(' ');
+function avatarLayoutLabel(field, value, t) {
+  const key = field === 'visible' ? (value ? 'visible' : 'hidden') : value;
+  return t('ux2.' + key);
 }
 
 function avatarLayoutOverrideValue(override, field) {
@@ -2226,13 +2158,8 @@ function avatarLayoutOverrideValue(override, field) {
   return override[field];
 }
 
-function avatarLayoutSourceLabel(source) {
-  return {
-    slide: 'this slide',
-    lesson: 'lesson override',
-    publisher: 'publisher default',
-    system: 'system default',
-  }[String(source || '').trim().toLowerCase()] || 'publisher default';
+function avatarLayoutSourceLabel(source, t) {
+  return t('ux2.avatarSource_' + (['slide', 'lesson', 'system'].includes(source) ? source : 'publisher'));
 }
 
 function pageSceneSettings(page) {
@@ -2310,11 +2237,9 @@ function backgroundObjectFit(fit) {
   return 'contain';
 }
 
-function sceneModeLabel(mode) {
-  if (mode === 'whiteboard') return 'Whiteboard';
-  if (mode === 'custom') return 'Custom';
-  if (mode === 'source_background') return 'Source Background';
-  return 'Original';
+function sceneModeLabel(mode, t) {
+  const key = ['whiteboard', 'custom', 'source_background'].includes(mode) ? mode : 'original';
+  return t('ux2.' + key);
 }
 
 function ModerationPanel({
@@ -2333,7 +2258,9 @@ function ModerationPanel({
   onSubmitReview,
   onSelectFinding,
   visualModerationEnabled = true,
+  workflowNotice = '',
 }) {
+  const { t } = useI18n();
   if (!project) return null;
 
   const status = projectModerationStatus(project, moderation);
@@ -2348,6 +2275,7 @@ function ModerationPanel({
   const canPublish = projectCanPublishFromModeration(project, moderation);
   const visualScan = projectVisualStaleMarker(project, moderation);
   const visualNeedsRescan = visualModerationEnabled && moderationMarkerIsStale(visualScan);
+  const statusMessage = localizeServiceMessage(t, moderationMessage(project, moderation));
   const adminResponse = textValue(moderation?.admin_review?.admin_response).trim();
   const adminNote = textValue(
     moderation?.admin_note
@@ -2362,29 +2290,24 @@ function ModerationPanel({
     <div className="rounded-2xl token-surface p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="label-sm">Moderation</p>
+          <p className="label-sm">{t('ux2.moderation')}</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <span className={`rounded-full px-3 py-1 text-xs font-semibold ${moderationStatusTone(status)}`}>
-              {moderationStatusLabel(status)}
+              {moderationStatusLabel(status, t)}
             </span>
             <span
               className={`rounded-full px-3 py-1 text-xs font-semibold ${publishAvailabilityTone(moderation, canPublish)}`}
             >
-              {publishAvailabilityLabel(moderation, canPublish)}
+              {publishAvailabilityLabel(moderation, canPublish, t)}
             </span>
-            {moderation?.latest_run_id && (
-              <span className="rounded-full bg-[color:var(--surface-muted)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)]">
-                Run #{moderation.latest_run_id}
-              </span>
-            )}
             {visualNeedsRescan && (
               <span className="rounded-full bg-[color:var(--status-info-bg)] px-3 py-1 text-xs font-semibold text-[color:var(--status-info-fg)]">
-                Visual recheck needed
+                {t('ux2.visualRecheck')}
               </span>
             )}
             {!visualModerationEnabled && (
               <span className="rounded-full bg-[color:var(--surface-muted)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)]">
-                Visual scan disabled
+                {t('ux2.scanDisabled')}
               </span>
             )}
           </div>
@@ -2392,11 +2315,11 @@ function ModerationPanel({
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="secondary" onClick={onRefresh} disabled={loading || Boolean(actionBusy)}>
             <RefreshCcw size={14} />
-            <span>Refresh moderation status</span>
+            <span>{t('ux2.refreshModeration')}</span>
           </Button>
           <Button size="sm" variant="secondary" onClick={onRescan} disabled={loading || Boolean(actionBusy) || rescanBlockedByManualDecision}>
             <RefreshCcw size={14} />
-            <span>Resubmit moderation scan</span>
+            <span>{t('ux2.rescan')}</span>
           </Button>
           <Button
             size="sm"
@@ -2405,17 +2328,19 @@ function ModerationPanel({
             disabled={!canRequestAdminReview || loading || Boolean(actionBusy)}
           >
             <FileText size={14} />
-            <span>Ask admin for review</span>
+            <span>{t('ux2.askReview')}</span>
           </Button>
         </div>
       </div>
 
-      <p className="mt-3 text-sm text-[var(--text-secondary)]">
-        {loading ? 'Loading moderation status...' : moderationMessage(project, moderation)}
-      </p>
+      {(loading || workflowNotice !== statusMessage) && (
+        <p className="mt-3 text-sm text-[var(--text-secondary)]">
+          {loading ? t('ux2.loadingModeration') : statusMessage}
+        </p>
+      )}
       {hasOpenAdminReview && (
         <p className="mt-2 rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-sm font-medium text-[color:var(--status-info-fg)]">
-          A review request is already open. Please wait for an admin response.
+          {t('ux2.reviewOpen')}
         </p>
       )}
       {adminNote && (
@@ -2445,10 +2370,7 @@ function ModerationPanel({
               return (
                 <article
                   key={visualIssueKey(issue, index)}
-                  className={`flex gap-3 rounded-xl border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] p-3 ${clickable ? 'cursor-pointer transition hover:bg-[color:var(--hover-surface)]' : ''}`}
-                  onClick={() => {
-                    if (clickable) onSelectFinding(issue);
-                  }}
+                  className="flex gap-3 rounded-xl border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] p-3"
                 >
                   <VisualIssuePreview issue={issue} />
                   <div className="min-w-0 flex-1">
@@ -2461,7 +2383,7 @@ function ModerationPanel({
                     <p className="mt-1 text-sm font-medium text-[var(--text-primary)]">{findingReasonTitle(issue)}</p>
                     <p className="mt-1 text-sm text-[var(--text-secondary)]">{findingPrimaryMessage(issue)}</p>
                     {clickable && (
-                      <p className="mt-2 text-xs font-semibold text-[var(--accent-primary)]">View in editor</p>
+                      <Button size="sm" variant="secondary" className="mt-2" onClick={() => onSelectFinding(issue)}>{t('ux2.viewInEditor')}</Button>
                     )}
                   </div>
                 </article>
@@ -2476,7 +2398,7 @@ function ModerationPanel({
       )}
 
       {error && (
-        <p className="mt-3 rounded-xl bg-[color:var(--feedback-danger-bg)] px-3 py-2 text-sm text-[color:var(--feedback-danger-fg)]">
+        <p role="alert" className="mt-3 rounded-xl bg-[color:var(--feedback-danger-bg)] px-3 py-2 text-sm text-[color:var(--feedback-danger-fg)]">
           {error}
         </p>
       )}
@@ -2505,9 +2427,9 @@ function ModerationPanel({
       )}
 
       <div className="mt-4 space-y-2">
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-secondary)]">Findings</p>
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-secondary)]">{t('ux2.findings')}</p>
         {findings.length === 0 ? (
-          <p className="text-sm text-[var(--text-secondary)]">No visible moderation findings.</p>
+          <p className="text-sm text-[var(--text-secondary)]">{t('ux2.noFindings')}</p>
         ) : (
           findings.map((finding, index) => {
             const meta = findingMetaLabel(finding);
@@ -2515,10 +2437,7 @@ function ModerationPanel({
             return (
               <article
                 key={`${finding.category || 'finding'}-${finding.object_id || index}`}
-                className={`rounded-xl bg-[color:var(--surface-muted)] p-3 ${clickable ? 'cursor-pointer transition hover:bg-[color:var(--hover-surface)]' : ''}`}
-                onClick={() => {
-                  if (clickable) onSelectFinding(finding);
-                }}
+                className="rounded-xl bg-[color:var(--surface-muted)] p-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="flex flex-wrap gap-1.5 text-[0.68rem] font-semibold">
@@ -2528,29 +2447,30 @@ function ModerationPanel({
                   <span className={`rounded-full px-2 py-0.5 ${moderationStatusTone(finding.decision)}`}>
                     {visualIssueStatusLabel(finding)}
                   </span>
-                  <span className="rounded-full bg-[color:var(--surface-container-high)] px-2 py-0.5 text-[var(--text-secondary)]">
-                    {finding.category || 'unknown'} / {finding.severity || 'low'}
-                  </span>
                   </div>
                   {clickable && (
-                    <span className="text-xs font-semibold text-[var(--accent-primary)]">View in editor</span>
+                    <Button size="sm" variant="secondary" onClick={() => onSelectFinding(finding)}>{t('ux2.viewInEditor')}</Button>
                   )}
                 </div>
                 <p className="mt-2 text-sm text-[var(--text-primary)]">
                   {findingPrimaryMessage(finding)}
                 </p>
                 <p className="mt-1 text-xs font-semibold text-[var(--text-secondary)]">{findingDisplayLabel(finding)}</p>
-                {meta && (
-                  <details className="mt-2 text-xs text-[var(--text-secondary)]">
-                    <summary className="cursor-pointer font-semibold text-[var(--accent-primary)]">Details</summary>
-                    <p className="mt-1 break-words">{meta}</p>
-                  </details>
-                )}
+                <StudioDetailDisclosure label={t('ux2.findingDetails')} className="mt-2">
+                  <p dir="auto" className="text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                    {[finding.category, finding.severity, meta].filter(Boolean).join(' · ')}
+                  </p>
+                </StudioDetailDisclosure>
               </article>
             );
           })
         )}
       </div>
+      {moderation?.latest_run_id && (
+        <StudioDetailDisclosure label={t('ux2.moderationScanDetails')} className="mt-3">
+          <p className="text-xs text-[var(--text-secondary)]">Run #{moderation.latest_run_id}</p>
+        </StudioDetailDisclosure>
+      )}
     </div>
   );
 }
@@ -3268,7 +3188,9 @@ function LessonIntelligencePanel({
 }
 
 export default function Studio({ user, searchQuery = '', onLoginRequest }) {
+  const { t, formatNumber, isRtl } = useI18n();
   const studioCopy = useStudioWorkspaceCopy();
+  const inspectorScrollRef = useRef(null);
   const navigate = useNavigate();
   const { capabilities } = useCapabilities();
   const avatarFeatureEnabled = featureEnabled(capabilities, 'avatar');
@@ -3288,6 +3210,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   const requestedReportId = positiveIdParam(searchParams, 'report');
   const requestedLessonId = positiveIdParam(searchParams, 'lesson');
   const requestedStudioView = searchParams.get('view');
+  const requestedAppearancePage = searchParams.get('appearance');
   const requestedReviewReturnTo = safeInternalReturnTo(searchParams.get('returnTo'), '/moderation');
   const requestedSourceItem = textValue(searchParams.get('sourceItem'));
   const requestedSource = textValue(searchParams.get('source'));
@@ -3339,6 +3262,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [appearanceSceneKey, setAppearanceSceneKey] = useState(null);
+  const openedAppearanceFromLink = useRef(null);
   const [firstRunDismissed, setFirstRunDismissed] = useState(false);
   const [firstRunHidden, setFirstRunHidden] = useState(false);
   const [selectedLessonId, setSelectedLessonId] = useState(
@@ -3351,9 +3276,12 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     () => (
       visibleEditorPanels.includes(storedStudioPosition.activeEditorPanel)
         ? storedStudioPosition.activeEditorPanel
-        : 'transcript'
+        : requestedLessonId && !readOnlyReviewRequested ? 'slides' : 'transcript'
     ),
   );
+  useEffect(() => {
+    if (inspectorScrollRef.current) inspectorScrollRef.current.scrollTop = 0;
+  }, [activeEditorPanel]);
   const [compactWorkspace, setCompactWorkspace] = useState('canvas');
   const [transcriptPages, setTranscriptPages] = useState([]);
   const [selectedLessonDraftMetadata, setSelectedLessonDraftMetadata] = useState({});
@@ -3394,7 +3322,6 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   const [lessonIntelligenceCopied, setLessonIntelligenceCopied] = useState(false);
   const [lessonIntelligenceCopiedItemKey, setLessonIntelligenceCopiedItemKey] = useState('');
   const [lessonIntelligenceNotice, setLessonIntelligenceNotice] = useState('');
-  const lessonIntelligenceAutoRunKeysRef = useRef(new Set());
   const [sceneActionBusy, setSceneActionBusy] = useState('');
   const [sceneActionMessage, setSceneActionMessage] = useState('');
   const [sceneActionError, setSceneActionError] = useState('');
@@ -3415,6 +3342,25 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   const [partialRenderPreviewError, setPartialRenderPreviewError] = useState('');
   const [transcriptDirty, setTranscriptDirty] = useState(false);
   const [ttsDirty, setTtsDirty] = useState(false);
+  const [draftConflict, setDraftConflict] = useState(false);
+  const [draftRevision, setDraftRevision] = useState(null);
+  const draftSnapshotRef = useRef(null);
+  const draftHasLocalEditsRef = useRef(false);
+  const getDraftRevision = useCallback((projectId) => (
+    draftSnapshotRef.current?.projectId === projectId ? draftSnapshotRef.current.revision : undefined
+  ), []);
+  const recordDraftRevision = useCallback((projectId, revision) => {
+    if (selectedLessonIdRef.current !== projectId || !Number.isSafeInteger(revision)) return;
+    if ((getDraftRevision(projectId) ?? -1) > revision) return;
+    draftSnapshotRef.current = { projectId, revision };
+    setDraftRevision(revision);
+  }, [getDraftRevision]);
+  const showDraftConflict = useCallback((error) => {
+    if (error?.details?.code !== 'draft_revision_conflict') return false;
+    setDraftConflict(true);
+    return true;
+  }, []);
+  draftHasLocalEditsRef.current = transcriptDirty || ttsDirty || draftConflict;
   const [editorResetNonce, setEditorResetNonce] = useState(0);
   const [avatarVisibilitySaving, setAvatarVisibilitySaving] = useState(false);
   const [avatarRerendering, setAvatarRerendering] = useState(false);
@@ -3462,6 +3408,19 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
         ? 'playlists'
         : 'lessons';
   const isStudioUser = canAccessStudio(user);
+  const createRequested = searchParams.get('create') === '1';
+
+  useEffect(() => {
+    if (!createRequested || isReviewMode || !['teacher', 'publisher'].includes(normalizeUserRole(user))) return;
+    setSubmitError('');
+    setCreateModalOpen(true);
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete('create');
+      return next;
+    }, { replace: true });
+  }, [createRequested, isReviewMode, user, setSearchParams]);
+
 
   useEffect(() => {
     setFirstRunDismissed(readStudioFirstRunDismissed(studioFirstRunStorageKey));
@@ -3754,11 +3713,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       || selectedDraftModeration?.moderation_status
       || selectedDraftModeration?.final_decision,
   );
-  const selectedDraftManualApprovalCurrent = currentManualApprovalCoversDraft(selectedLesson, selectedLessonDraftMetadata);
-  const selectedDraftApproved = !selectedDraftManualApprovalCurrent
-    && ['approved', 'admin_approved', 'allow'].includes(selectedDraftModerationStatus);
-  const selectedDraftBlocked = !selectedDraftManualApprovalCurrent
-    && ['revision_required', 'needs_admin_review', 'admin_rejected', 'failed', 'block', 'blocked', 'rejected'].includes(selectedDraftModerationStatus);
+  const selectedDraftApproved = ['approved', 'admin_approved', 'allow'].includes(selectedDraftModerationStatus);
+  const selectedDraftBlocked = ['revision_required', 'needs_admin_review', 'admin_rejected', 'failed', 'block', 'blocked', 'rejected'].includes(selectedDraftModerationStatus);
   const draftRerenderInProgress = Boolean(
     selectedLessonDraftMetadata?.dirty
       && ['pending', 'running', 'processing'].includes(normalizedStatus(activeRerenderStatus)),
@@ -3772,16 +3728,18 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       || selectedLessonDraftMetadata?.source_dirty
   );
   const selectedDraftStatusMessage = selectedDraftBlocked
-    ? 'Draft blocked by moderation. Edit the highlighted content or discard draft. Public lesson was not changed.'
+    ? t(selectedLesson?.is_published ? 'studio.draftBlockedPublic' : 'studio.draftBlocked')
     : draftRerenderInProgress
-      ? 'Draft rerender in progress.'
+      ? t('studio.draftRendering')
       : selectedLessonHasDraft && !selectedDraftRenderRequired
         ? (selectedLessonDraftMetadata?.cover_dirty
           ? (selectedDraftApproved
-            ? 'Draft cover passed visual moderation. Save changes to make it public.'
-            : 'Cover is pending visual review before it becomes public.')
-          : 'Draft changes saved. Video rerender is not required.')
-      : 'Draft changes saved. Public version is unchanged until Save & Rerender succeeds.';
+            ? t('studio.draftCoverApproved')
+            : t('studio.draftCoverPending'))
+          : t('studio.draftSaved'))
+      : ['pending', 'queued', 'processing', 'running'].includes(selectedDraftModerationStatus)
+        ? t('studio.draftScanPending')
+        : t(selectedLesson?.is_published ? 'studio.draftRerenderPublic' : 'studio.draftRerender');
   const moderationFindingsForStudio = useMemo(
     () => (selectedDraftBlocked
       ? [...selectedProjectModerationFindings, ...selectedModerationFindings, ...selectedDraftModerationFindings]
@@ -3814,6 +3772,14 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   const coverModerationWarningFlagged = moderationWarningIsFlagged(moderationAssetWarnings.cover);
   const coverModerationWarningPending = moderationWarningIsPending(moderationAssetWarnings.cover);
   const lessonNotesDirty = Boolean(selectedLesson?.id && lessonNotes !== lessonNotesSavedValue);
+  const visualRender = selectedModeration?.visual_render;
+  const visualRenderState = UNSTABLE_JOB_STATUSES.has(normalizedStatus(activeRerenderStatus))
+    ? 'render_running' : visualRender?.state;
+  const visualRenderCurrent = visualRender?.draft_revision === draftRevision;
+  const visualRenderMessage = visualRenderState ? t('studio.visualRender_' + visualRenderState) : '';
+  const visualPublicationMessage = selectedLesson?.is_published
+    ? t('studio.visualPublished')
+    : visualRenderState === 'render_completed' ? t('studio.visualPublicationPending') : '';
   const selectedLessonDirtyScope = useMemo(() => {
     if (!selectedLesson?.id) {
       return {
@@ -3860,7 +3826,16 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       : visualModerationMessage
         ? visualModerationMessage
       : moderationMessage(selectedLesson, selectedModeration);
-    const moderationMessageForRerender = rerenderBlockedByModeration ? moderationBlockedMessage : '';
+    const serverGateApplies = Boolean(visualRender || visualModerationEnabled);
+    const editedLocally = transcriptDirty || ttsDirty;
+    const saveFirst = editedLocally && (!savedDraftDirty || visualRenderState === 'approved');
+    const serverRenderAllowed = visualRenderCurrent && visualRender?.can_rerender === true && !saveFirst && visualRenderState !== "render_running";
+    const moderationMessageForRerender = serverGateApplies && requiresRerender
+      ? (serverRenderAllowed ? '' : (
+        saveFirst ? t(visualRenderState === 'approved' ? 'studio.visualSaveThenReview' : 'studio.visualSaveFirst')
+          : visualRenderCurrent && visualRenderMessage ? visualRenderMessage : t('studio.visualRender_scan_pending')
+      ))
+      : rerenderBlockedByModeration ? moderationBlockedMessage : '';
     const canSaveChanges = true;
     const canDiscardChanges = hasChanges;
     const canSaveRerender = Boolean(requiresRerender && !moderationMessageForRerender);
@@ -3873,11 +3848,11 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       canSaveRerender,
       moderationMessage: moderationMessageForRerender,
       saveDisabledReason: '',
-      discardDisabledReason: hasChanges ? '' : 'No editor changes to discard.',
+      discardDisabledReason: hasChanges ? '' : t('ux2.noChangesDiscard'),
       rerenderDisabledReason: !hasChanges
-        ? 'No editor changes to rerender.'
+        ? t('ux2.noChangesRerender')
         : !requiresRerender
-          ? 'Current changes do not affect the video.'
+          ? t('ux2.noVideoChanges')
           : moderationMessageForRerender,
       notesDirty: lessonNotesDirty,
       savedNonRenderDraftDirty,
@@ -3887,6 +3862,12 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     };
   }, [
     lessonNotesDirty,
+    t,
+    visualModerationEnabled,
+    visualRender,
+    visualRenderCurrent,
+    visualRenderMessage,
+    visualRenderState,
     selectedDraftBlocked,
     selectedDraftModerationFindings,
     selectedDraftModerationStatus,
@@ -3986,6 +3967,12 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     }
   }, []);
 
+  useEffect(() => {
+    if (selectedLesson?.id && Number.isSafeInteger(draftRevision)) {
+      refreshProjectModeration(selectedLesson.id, { showLoading: false });
+    }
+  }, [draftRevision, refreshProjectModeration, selectedLesson?.id]);
+
   const refreshLessonIntelligence = useCallback(async (projectId, { showLoading = true, preserveError = false } = {}) => {
     if (!projectId) return null;
     if (!intelligenceFeatureEnabled) {
@@ -4025,6 +4012,13 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       const payload = await fetchProjectTranscript(projectId);
       const pages = Array.isArray(payload?.pages) ? payload.pages : [];
       if (String(selectedLessonIdRef.current || '') === String(projectId || '')) {
+        const loaded = getDraftRevision(projectId);
+        if (Number.isSafeInteger(loaded) && payload?.draft_revision < loaded) return null;
+        if (Number.isSafeInteger(loaded) && payload?.draft_revision !== loaded && draftHasLocalEditsRef.current) {
+          setDraftConflict(true);
+          return null;
+        }
+        recordDraftRevision(projectId, payload?.draft_revision);
         setTranscriptPages(pages);
         setSelectedLessonDraftMetadata(payload?.has_draft ? (payload?.draft_metadata || {}) : {});
       }
@@ -4038,7 +4032,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     } finally {
       if (showLoading) setLoadingTranscript(false);
     }
-  }, []);
+  }, [getDraftRevision, recordDraftRevision]);
 
   const refreshSelectedLessonState = useCallback(async (projectId, { preserveOnError = true, bypassCache = false } = {}) => {
     if (!projectId) return null;
@@ -4191,6 +4185,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       return;
     }
 
+    setDraftConflict(false);
+    setDraftRevision(getDraftRevision(selectedLesson.id) ?? null);
     setSceneDraftStatus({});
     setActiveRerenderStatus(null);
     setSceneActionMessage('');
@@ -4199,7 +4195,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setHighlightPreviewImageUrl('');
 
     refreshProjectTranscript(selectedLesson.id);
-  }, [refreshProjectTranscript, selectedLesson?.id]);
+  }, [getDraftRevision, refreshProjectTranscript, selectedLesson?.id]);
 
   useEffect(() => {
     if (!selectedLesson?.id || !projectRenderReady(selectedLesson)) {
@@ -4338,13 +4334,10 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setTtsDirty(false);
   }, [selectedLesson?.id]);
 
-  useEffect(() => {
-    const handleCreateLessonRequest = () => {
-      if (!readOnlyReview) setCreateModalOpen(true);
-    };
-    window.addEventListener('visus:create-lesson-request', handleCreateLessonRequest);
-    return () => window.removeEventListener('visus:create-lesson-request', handleCreateLessonRequest);
-  }, [readOnlyReview]);
+  const openCreateLesson = () => {
+    setSubmitError('');
+    setCreateModalOpen(true);
+  };
 
   useEffect(() => {
     if (!coverFile) {
@@ -4518,15 +4511,15 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       await rerenderProject(
         project.id,
         (hasAvatarOverride || shouldUseEditorAvatarOption)
-          ? { renderWithAvatar }
-          : {},
+          ? { renderWithAvatar, draftRevision: getDraftRevision(project.id) ?? project.draft_revision }
+          : { draftRevision: getDraftRevision(project.id) ?? project.draft_revision },
       );
       invalidateSelectedLessonCache(project.id);
       await refreshSelectedLessonState(project.id, { showLoading: false, bypassCache: true });
       toast.info('Rerender started');
       return true;
     } catch (err) {
-      toast.error(err.message || 'Rerender failed.');
+      if (!showDraftConflict(err)) toast.error(err.message || 'Rerender failed.');
       return false;
     }
   };
@@ -4817,13 +4810,15 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
         apiAction = 'request_changes';
         nextStatus = 'revision_required';
       }
-      const payload = await runAdminProjectModerationAction(
-        selectedLesson.id,
-        apiAction,
-        reason,
-        'manual_admin_review',
-        { unpublish: true },
-      );
+      const payload = apiAction === 'approve' && requestedReviewId
+        ? await approveModerationReviewRequest(requestedReviewId, reason)
+        : await runAdminProjectModerationAction(
+          selectedLesson.id,
+          apiAction,
+          reason,
+          'manual_admin_review',
+          { unpublish: true, draftRevision: getDraftRevision(selectedLesson.id) },
+        );
 
       if (nextStatus) updateProjectModerationStatus(selectedLesson.id, nextStatus);
       invalidateSelectedLessonCache(selectedLesson.id);
@@ -4837,7 +4832,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     }
   };
 
-  const handleAnalyzeLessonIntelligence = useCallback(async (project, { auto = false, force = false } = {}) => {
+  const handleAnalyzeLessonIntelligence = useCallback(async (project, { force = false } = {}) => {
     if (!intelligenceFeatureEnabled) return null;
     if (!project?.id || lessonIntelligenceActionBusy) return null;
     if (lessonIntelligenceEnhancementPending(lessonIntelligenceByProject[project.id])) return null;
@@ -4846,7 +4841,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setLessonIntelligenceCopied(false);
     setLessonIntelligenceNotice('');
     try {
-      const payload = await analyzeProjectLessonIntelligence(project.id, { force: Boolean(force) && !auto });
+      const payload = await analyzeProjectLessonIntelligence(project.id, { force: Boolean(force) });
       setLessonIntelligenceByProject((previous) => ({
         ...previous,
         [project.id]: payload,
@@ -4909,40 +4904,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setLessonIntelligenceNotice(`${lessonIntelligenceDraftLabel(item) || 'Draft narration'} applied. Review it, then save changes when ready.`);
   };
 
-  useEffect(() => {
-    if (!intelligenceFeatureEnabled) return;
-    if (!selectedLesson?.id || loadingLessonIntelligence || lessonIntelligenceActionBusy) return;
-    const hasFetchedReport = Object.prototype.hasOwnProperty.call(lessonIntelligenceByProject, selectedLesson.id);
-    if (!hasFetchedReport) return;
-
-    const report = selectedLessonIntelligence || null;
-    if (report?.enabled === false || report?.status === 'disabled' || report?.status === 'failed') return;
-    if (lessonIntelligenceEnhancementPending(report)) return;
-    if (transcriptEditorRef.current?.hasUnsavedChanges?.()) return;
-
-    const status = String(report?.status || '').toLowerCase();
-    const missingReport = !report?.id || status === 'empty';
-    const staleReport = lessonIntelligenceIsStale(report);
-    if (!missingReport && !(staleReport && activeEditorPanel === 'intelligence')) return;
-
-    const sourceKey = report?.current_source_hash || report?.report_source_hash || report?.source_hash || 'empty';
-    const autoRunKey = `${selectedLesson.id}:${sourceKey}:${missingReport ? 'missing' : 'stale'}`;
-    if (lessonIntelligenceAutoRunKeysRef.current.has(autoRunKey)) return;
-    lessonIntelligenceAutoRunKeysRef.current.add(autoRunKey);
-    handleAnalyzeLessonIntelligence(selectedLesson, { auto: true });
-  }, [
-    activeEditorPanel,
-    handleAnalyzeLessonIntelligence,
-    intelligenceFeatureEnabled,
-    lessonIntelligenceActionBusy,
-    lessonIntelligenceByProject,
-    loadingLessonIntelligence,
-    selectedLesson,
-    selectedLessonIntelligence,
-  ]);
-
   const handlePublishToggle = async (project, nextPublished) => {
-    if (readOnlyReview) return;
+    if (readOnlyReview || globalEditorActionBusy) return;
     const moderation = moderationByProject[project.id] || null;
     if (nextPublished && !projectCanPublishFromModeration(project, moderation)) {
       const message = moderationMessage(project, moderation);
@@ -4954,6 +4917,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       return;
     }
 
+    setGlobalEditorActionBusy('publish');
     try {
       const updated = await updateProjectPublished(project.id, nextPublished);
       invalidateSelectedLessonCache(project.id);
@@ -4966,6 +4930,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       invalidateSelectedLessonCache(project.id);
       await refreshSelectedLessonState(project.id, { showLoading: false, bypassCache: true });
       toast.error(message);
+    } finally {
+      setGlobalEditorActionBusy('');
     }
   };
 
@@ -5127,6 +5093,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
           index,
           type: 'transcript',
           label: sceneLabel(page, index),
+          title: textValue(page.title || displayText).split(/\r?\n/).find((line) => line.trim())?.trim() || '',
           pageKey: page.page_key || '',
           text: textPreview(displayText),
           fullText: textValue(displayText).replace(/\s+$/g, ''),
@@ -5182,20 +5149,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       }));
     }
 
-    return Array.from({ length: 4 }, (_, index) => ({
-      id: `placeholder-${index + 1}`,
-      key: `placeholder-${index + 1}`,
-      index,
-      type: 'placeholder',
-      label: `Scene ${index + 1}`,
-      text: 'Import a source file or select a rendered lesson transcript',
-      fullText: 'Import a source file or select a rendered lesson transcript',
-      status: 'draft',
-      isDirty: false,
-      timing: 'Not created',
-      subtitleCount: 0,
-      thumbnailUrl: '',
-    }));
+    return [];
   }, [editorCanvas, moderationSlideWarnings, sceneDraftStatus, selectedLesson, transcriptPages]);
 
   const sceneKeysSignature = useMemo(
@@ -5220,6 +5174,18 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setSelectedPageIndex(0);
   }, [sceneItems, sceneKeysSignature, selectedPageKey]);
 
+  useEffect(() => {
+    if (!requestedAppearancePage || !selectedLesson?.id || selectedLesson.id !== requestedLessonId || readOnlyReview) return;
+    const scene = sceneItems.find((item) => item.page?.page_key === requestedAppearancePage && item.page?.designer_available);
+    if (!scene) return;
+    const key = `${selectedLesson.id}:${scene.key}`;
+    if (openedAppearanceFromLink.current === key) return;
+    openedAppearanceFromLink.current = key;
+    setSelectedPageKey(scene.key);
+    setActiveEditorPanel('slides');
+    setAppearanceSceneKey(key);
+  }, [readOnlyReview, requestedAppearancePage, requestedLessonId, sceneItems, selectedLesson?.id]);
+
   const selectedScene = useMemo(() => {
     if (!sceneItems.length) return null;
     return sceneItems.find((scene) => scene.key === selectedPageKey) || sceneItems[selectedPageIndex] || sceneItems[0];
@@ -5229,18 +5195,18 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   const selectedSceneMode = selectedScene?.backgroundMode || 'original';
   const selectedSceneFit = selectedScene?.backgroundFit || 'contain';
   const selectedSceneTextScale = selectedScene?.textScale ?? 1;
-  const selectedSceneBackgroundUrl = selectedScene?.backgroundUrl || '';
+  const savedDesigner = selectedScene?.page?.editor_document?.designer_selection;
+  const selectedSceneBackgroundUrl = savedDesigner
+    ? `/api/v1${designerSelectionPath(selectedLesson.id, selectedScene.page.id)}candidate/`
+    : selectedScene?.backgroundUrl || '';
   const selectedSceneCustomBackgroundUrl = selectedScene?.customBackgroundUrl || '';
   const selectedSceneSourceBackgroundAvailable = Boolean(selectedScene?.sourceBackgroundAvailable);
   const selectedSceneHasCustomBackground = Boolean(selectedScene?.hasCustomBackground);
   const selectedSceneOriginalAvailable = selectedScene?.sourceType !== 'txt'
     || Boolean(selectedScene?.hasOriginalBackground);
   const selectedSceneSourceBackgroundMessage = selectedScene?.sourceType === 'pptx'
-    ? 'Source Background is not available for this slide.'
-    : 'Source Background is currently available for PPTX lessons only.';
-  const selectedSceneSourceWarnings = Array.isArray(selectedScene?.sourceBackgroundWarnings)
-    ? selectedScene.sourceBackgroundWarnings
-    : [];
+    ? t('ux2.sourceMissing')
+    : t('ux2.sourcePptx');
   const selectedSceneHighlightEnabled = Boolean(selectedScene?.highlightEnabled);
   const selectedSceneHighlightStyle = selectedScene?.highlightStyle || 'none';
   const selectedSceneActiveHighlightStyle = selectedSceneHighlightEnabled ? selectedSceneHighlightStyle : 'none';
@@ -5250,8 +5216,10 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   const selectedSceneBackgroundWarning = selectedScene?.key
     ? moderationBackgroundWarnings[selectedScene.key] || null
     : null;
-  const selectedSceneBackgroundWarningFlagged = moderationWarningIsFlagged(selectedSceneBackgroundWarning);
   const selectedSceneBackgroundWarningPending = moderationWarningIsPending(selectedSceneBackgroundWarning);
+  const selectedSceneSourceWarnings = Array.isArray(selectedScene?.sourceBackgroundWarnings)
+    ? selectedScene.sourceBackgroundWarnings
+    : [];
   const selectedSceneHasRenderDependencyWarning = selectedSceneSourceWarnings.some((warning) => (
     warning === 'slide_render_dependency_missing_libreoffice'
     || warning === 'slide_render_dependency_missing_pdftoppm'
@@ -5347,6 +5315,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   }, []);
 
   const applySlideActionResponse = useCallback(async (response, selection = {}) => {
+    recordDraftRevision(selectedLesson?.id, response?.draft_revision);
     const updatedPages = Array.isArray(response?.pages) ? response.pages : [];
     if (updatedPages.length) {
       setTranscriptPages(updatedPages);
@@ -5393,7 +5362,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
         draft_only: true,
         pause_sec: selectedLesson?.tts_settings?.pause_seconds ?? undefined,
         lang_hint: 'auto',
-      });
+      }, getDraftRevision(selectedLesson.id));
       await applySlideActionResponse(response, selection);
       const affected = Array.isArray(response?.changed_page_keys) ? response.changed_page_keys.length : 0;
       setGlobalEditorMessage(
@@ -5403,7 +5372,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       );
     } catch (err) {
       setGlobalEditorMessage('');
-      setGlobalEditorError(err.message || 'Could not update slide structure.');
+      if (!showDraftConflict(err)) setGlobalEditorError(err.message || 'Could not update slide structure.');
     } finally {
       setSlideActionBusy('');
     }
@@ -5500,10 +5469,11 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     }
   }, [handleSelectTranscriptPage, transcriptPages]);
 
-  const handleTranscriptPagesUpdated = useCallback((updatedPages) => {
+  const handleTranscriptPagesUpdated = useCallback((updatedPages, revision) => {
+    recordDraftRevision(selectedLesson?.id, revision);
     const normalized = Array.isArray(updatedPages) ? updatedPages : [];
     setTranscriptPages(normalized);
-  }, []);
+  }, [recordDraftRevision, selectedLesson?.id]);
 
   const replaceTranscriptPage = useCallback((updatedPage) => {
     if (!updatedPage?.id) return;
@@ -5512,25 +5482,33 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     )));
   }, []);
 
+  async function handleDesignerSaved(revision) {
+    recordDraftRevision(selectedLesson.id, revision);
+    invalidateSelectedLessonCache(selectedLesson.id);
+    await refreshSelectedLessonState(selectedLesson.id, { bypassCache: true });
+  }
+
   const handleScenePatch = useCallback(async (patch, message = 'Scene settings updated.') => {
     if (readOnlyReview || !selectedLesson?.id || !selectedScene?.page?.id) return;
     setSceneActionBusy('scene');
     setSceneActionError('');
     setSceneActionMessage('');
     try {
-      const payload = await updateTranscriptPageScene(selectedLesson.id, selectedScene.page.id, patch);
+      const payload = await updateTranscriptPageScene(selectedLesson.id, selectedScene.page.id, patch, getDraftRevision(selectedLesson.id));
+      recordDraftRevision(selectedLesson.id, payload?.draft_revision);
       invalidateSelectedLessonCache(selectedLesson.id);
+      refreshProjectModeration(selectedLesson.id, { showLoading: false });
       replaceTranscriptPage(payload?.page);
       if (payload?.has_draft) {
         setSelectedLessonDraftMetadata(payload?.draft_metadata || {});
       }
       setSceneActionMessage(message);
     } catch (err) {
-      setSceneActionError(err.message || 'Could not update scene settings.');
+      if (!showDraftConflict(err)) setSceneActionError(err.message || t('ux2.sceneFailed'));
     } finally {
       setSceneActionBusy('');
     }
-  }, [invalidateSelectedLessonCache, readOnlyReview, replaceTranscriptPage, selectedLesson?.id, selectedScene?.page]);
+  }, [invalidateSelectedLessonCache, readOnlyReview, replaceTranscriptPage, selectedLesson?.id, selectedScene?.page, t]);
 
   const handleSceneModeChange = useCallback((event) => {
     const nextMode = event.target.value;
@@ -5541,16 +5519,16 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     }
     if (nextMode === 'original' && !selectedSceneOriginalAvailable) {
       setSceneActionMessage('');
-      setSceneActionError('Original mode is not available for this source.');
+      setSceneActionError(t('ux2.originalMissing'));
       return;
     }
     if (nextMode === 'custom' && !selectedSceneHasCustomBackground) {
       setSceneActionMessage('');
-      setSceneActionError('Upload/select a custom background first.');
+      setSceneActionError(t('ux2.customMissing'));
       return;
     }
-    handleScenePatch({ background_mode: nextMode }, 'Background mode updated.');
-  }, [handleScenePatch, selectedSceneHasCustomBackground, selectedSceneOriginalAvailable, selectedSceneSourceBackgroundAvailable, selectedSceneSourceBackgroundMessage]);
+    handleScenePatch({ background_mode: nextMode }, t('ux2.modeSaved'));
+  }, [handleScenePatch, selectedSceneHasCustomBackground, selectedSceneOriginalAvailable, selectedSceneSourceBackgroundAvailable, selectedSceneSourceBackgroundMessage, t]);
 
   const handleAvatarLayoutChange = useCallback((field, value) => {
     const current = normalizeAvatarLayoutOverride(selectedSceneAvatarLayoutOverride);
@@ -5590,7 +5568,9 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
           draft_only: true,
           forensic_debug: false,
         },
+        getDraftRevision(selectedLesson.id),
       );
+      recordDraftRevision(selectedLesson.id, payload?.draft_revision);
       if (payload?.page) {
         replaceTranscriptPage(payload.page);
       }
@@ -5612,7 +5592,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       }
     } catch (err) {
       setHighlightPreviewMessage('');
-      setSceneActionError(err.message || 'Highlight preview failed.');
+      if (!showDraftConflict(err)) setSceneActionError(err.message || 'Highlight preview failed.');
     } finally {
       setHighlightPreviewBusy(false);
     }
@@ -5637,8 +5617,11 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       const payload = await uploadTranscriptPageBackground(selectedLesson.id, selectedScene.page.id, file, {
         backgroundFit: selectedSceneFit,
         textScale: selectedSceneTextScale,
+        draftRevision: getDraftRevision(selectedLesson.id),
       });
+      recordDraftRevision(selectedLesson.id, payload?.draft_revision);
       invalidateSelectedLessonCache(selectedLesson.id);
+      refreshProjectModeration(selectedLesson.id, { showLoading: false });
       replaceTranscriptPage(payload?.page);
       if (payload?.has_draft) {
         setSelectedLessonDraftMetadata(payload?.draft_metadata || {});
@@ -5646,7 +5629,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       await refreshSelectedLessonState(selectedLesson.id, { showLoading: false, bypassCache: true });
       setSceneActionMessage('Draft background saved. Public background is unchanged until Save & Rerender succeeds.');
     } catch (err) {
-      setSceneActionError(err.message || 'Could not upload slide background.');
+      if (!showDraftConflict(err)) setSceneActionError(err.message || 'Could not upload slide background.');
     } finally {
       setSceneActionBusy('');
     }
@@ -5658,8 +5641,10 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setSceneActionError('');
     setSceneActionMessage('');
     try {
-      const payload = await removeTranscriptPageBackground(selectedLesson.id, selectedScene.page.id, { draftOnly: true });
+      const payload = await removeTranscriptPageBackground(selectedLesson.id, selectedScene.page.id, { draftOnly: true, draftRevision: getDraftRevision(selectedLesson.id) });
+      recordDraftRevision(selectedLesson.id, payload?.draft_revision);
       invalidateSelectedLessonCache(selectedLesson.id);
+      refreshProjectModeration(selectedLesson.id, { showLoading: false });
       replaceTranscriptPage(payload?.page);
       if (payload?.has_draft) {
         setSelectedLessonDraftMetadata(payload?.draft_metadata || {});
@@ -5667,7 +5652,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       await refreshSelectedLessonState(selectedLesson.id, { showLoading: false, bypassCache: true });
       setSceneActionMessage(payload?.message || 'Draft custom background removed. Public background is unchanged until Save & Rerender succeeds.');
     } catch (err) {
-      setSceneActionError(err.message || 'Could not remove slide background.');
+      if (!showDraftConflict(err)) setSceneActionError(err.message || 'Could not remove slide background.');
     } finally {
       setSceneActionBusy('');
     }
@@ -5682,12 +5667,12 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     }
     if (selectedSceneMode === 'original' && !selectedSceneOriginalAvailable) {
       setSceneActionMessage('');
-      setSceneActionError('Original mode is not available for this source.');
+      setSceneActionError(t('ux2.originalMissing'));
       return;
     }
     if (selectedSceneMode === 'custom' && !selectedSceneHasCustomBackground) {
       setSceneActionMessage('');
-      setSceneActionError('Upload/select a custom background first.');
+      setSceneActionError(t('ux2.customMissing'));
       return;
     }
     setSceneActionBusy('apply-all');
@@ -5699,7 +5684,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
         background_mode: selectedSceneMode,
         background_fit: selectedSceneFit,
         text_scale: selectedSceneTextScale,
-      });
+      }, getDraftRevision(selectedLesson.id));
+      recordDraftRevision(selectedLesson.id, payload?.draft_revision);
       invalidateSelectedLessonCache(selectedLesson.id);
       const nextPages = Array.isArray(payload?.pages)
         ? payload.pages
@@ -5718,7 +5704,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       await refreshSelectedLessonState(selectedLesson.id, { showLoading: false, bypassCache: true });
       setSceneActionMessage('Draft background settings applied to all slides.');
     } catch (err) {
-      setSceneActionError(err.message || 'Could not apply background settings to all slides.');
+      if (!showDraftConflict(err)) setSceneActionError(err.message || 'Could not apply background settings to all slides.');
     } finally {
       setSceneActionBusy('');
     }
@@ -5730,7 +5716,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setSceneActionError('');
     setSceneActionMessage('');
     try {
-      const updatedProject = await uploadProjectCover(selectedLesson.id, file, { draftOnly: true });
+      const updatedProject = await uploadProjectCover(selectedLesson.id, file, { draftOnly: true, draftRevision: getDraftRevision(selectedLesson.id) });
+      recordDraftRevision(selectedLesson.id, updatedProject?.draft_revision);
       invalidateSelectedLessonCache(selectedLesson.id);
       const cacheToken = Date.now();
       const nextProject = {
@@ -5752,7 +5739,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       setSelectedLessonDraftMetadata(updatedProject?.draft_metadata || {});
       setSceneActionMessage(updatedProject?.message || 'Draft cover saved. Public cover is unchanged until Save changes succeeds.');
     } catch (err) {
-      setSceneActionError(err.message || 'Could not update lesson cover.');
+      if (!showDraftConflict(err)) setSceneActionError(err.message || 'Could not update lesson cover.');
     } finally {
       setSceneActionBusy('');
     }
@@ -5764,7 +5751,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     setSceneActionError('');
     setSceneActionMessage('');
     try {
-      const updatedProject = await removeProjectCover(selectedLesson.id, { draftOnly: true });
+      const updatedProject = await removeProjectCover(selectedLesson.id, { draftOnly: true, draftRevision: getDraftRevision(selectedLesson.id) });
+      recordDraftRevision(selectedLesson.id, updatedProject?.draft_revision);
       invalidateSelectedLessonCache(selectedLesson.id);
       const cacheToken = Date.now();
       const nextProject = {
@@ -5782,7 +5770,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       setSelectedLessonDraftMetadata(updatedProject?.draft_metadata || {});
       setSceneActionMessage(updatedProject?.message || 'Draft cover removal saved. Public cover is unchanged until Save changes succeeds.');
     } catch (err) {
-      setSceneActionError(err.message || 'Could not remove lesson cover.');
+      if (!showDraftConflict(err)) setSceneActionError(err.message || 'Could not remove lesson cover.');
     } finally {
       setSceneActionBusy('');
     }
@@ -5824,7 +5812,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   ]);
 
   const handleGlobalEditorSave = useCallback(async ({ triggerRerender = false } = {}) => {
-    if (readOnlyReview) return;
+    if (readOnlyReview || draftConflict) return;
     if (!selectedLesson?.id) {
       persistEditorDraft();
       return;
@@ -5854,8 +5842,9 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
         && selectedLessonDirtyScope.savedNonRenderDraftDirty
         && !selectedLessonDirtyScope.requiresRerender
       );
-      const ttsResult = await ttsSettingsRef.current?.save?.();
+      const ttsResult = ttsDirty ? await ttsSettingsRef.current?.save?.() : null;
       if (ttsResult?.id) {
+        recordDraftRevision(ttsResult.id, ttsResult.draft_revision);
         invalidateSelectedLessonCache(ttsResult.id);
         handleProjectUpdated(ttsResult);
       }
@@ -5869,7 +5858,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       applyProjectModerationPayload(transcriptResult, 'not_scanned');
       let promoteResult = null;
       if (shouldPromoteNonRenderDraft) {
-        promoteResult = await promoteProjectDraft(selectedLesson.id);
+        promoteResult = await promoteProjectDraft(selectedLesson.id, getDraftRevision(selectedLesson.id));
+        recordDraftRevision(selectedLesson.id, promoteResult?.draft_revision);
         invalidateSelectedLessonCache(selectedLesson.id);
         const cacheToken = Date.now();
         const nextProject = { ...promoteResult };
@@ -5887,22 +5877,15 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       await refreshSelectedLessonState(selectedLesson.id, { showLoading: false, bypassCache: true });
       setTranscriptDirty(false);
       setTtsDirty(false);
-      if (hadTranscriptTextChanges) {
-        if (intelligenceFeatureEnabled && activeEditorPanel === 'intelligence') {
-          await handleAnalyzeLessonIntelligence(selectedLesson, { auto: true });
-        } else if (intelligenceFeatureEnabled) {
-          setLessonIntelligenceByProject((previous) => {
-            const current = previous[selectedLesson.id];
-            if (!current) return previous;
-            return {
-              ...previous,
-              [selectedLesson.id]: {
-                ...current,
-                is_stale: true,
-              },
-            };
-          });
-        }
+      if (hadTranscriptTextChanges && intelligenceFeatureEnabled) {
+        setLessonIntelligenceByProject((previous) => {
+          const current = previous[selectedLesson.id];
+          if (!current) return previous;
+          return {
+            ...previous,
+            [selectedLesson.id]: { ...current, is_stale: true },
+          };
+        });
       }
       const transcriptMessage = textValue(transcriptResult?.message);
       const promoteMessage = textValue(promoteResult?.message);
@@ -5917,6 +5900,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       setGlobalEditorMessage(nextMessage);
       setEditorLastSavedAt(formatEditorSaveTime());
     } catch (err) {
+      if (showDraftConflict(err)) return;
       if (err?.details) {
         applyProjectModerationPayload(err.details, 'needs_admin_review');
         if (err.details?.id) {
@@ -5931,11 +5915,14 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       setGlobalEditorActionBusy('');
     }
   }, [
-    activeEditorPanel,
     applyProjectModerationPayload,
+    draftConflict,
+    getDraftRevision,
+    recordDraftRevision,
+    showDraftConflict,
+    ttsDirty,
     avatarEnabled,
     avatarFeatureEnabled,
-    handleAnalyzeLessonIntelligence,
     handleProjectUpdated,
     intelligenceFeatureEnabled,
     invalidateSelectedLessonCache,
@@ -5947,11 +5934,29 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     selectedLessonDirtyScope,
   ]);
 
+  const handleRequestVisualReview = async () => {
+    if (!selectedLesson?.id || draftConflict) return;
+    setModerationActionBusy('visual-review');
+    setModerationError('');
+    try {
+      await requestVisualOutageReview(selectedLesson.id, getDraftRevision(selectedLesson.id));
+      await refreshProjectModeration(selectedLesson.id, { showLoading: false });
+    } catch (error) {
+      if (!showDraftConflict(error)) {
+        setModerationError(t(error?.details?.code === 'visual_review_static_pptx_source_refused'
+          ? 'ux2.visualSourceRefused'
+          : 'studio.visualReviewRequestFailed'));
+      }
+    } finally {
+      setModerationActionBusy('');
+    }
+  };
+
   const handleDiscardChanges = useCallback(async () => {
     if (readOnlyReview || !selectedLesson?.id || globalEditorActionBusy) return;
     if (!selectedLessonDirtyScope.hasChanges) {
       setGlobalEditorError('');
-      setGlobalEditorMessage('No editor changes to discard.');
+      setGlobalEditorMessage(t('ux2.noChangesDiscard'));
       return;
     }
     if (!window.confirm('Discard all editor changes and return to the current saved lesson state?')) return;
@@ -5963,7 +5968,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     try {
       let discardedBackendDraft = false;
       if (selectedLessonHasDraft) {
-        const payload = await discardProjectDraft(selectedLesson.id);
+        const payload = await discardProjectDraft(selectedLesson.id, getDraftRevision(selectedLesson.id));
+        recordDraftRevision(selectedLesson.id, payload?.draft_revision);
         discardedBackendDraft = true;
         applyProjectModerationPayload(payload, 'not_scanned');
         if (payload?.project?.id) {
@@ -5988,7 +5994,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
         ? 'Draft discarded. Studio is showing the current public version.'
         : 'Local editor changes discarded.');
     } catch (err) {
-      setGlobalEditorError(err.message || 'Could not discard editor changes.');
+      if (!showDraftConflict(err)) setGlobalEditorError(err.message || 'Could not discard editor changes.');
     } finally {
       setGlobalEditorActionBusy('');
     }
@@ -6008,7 +6014,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   useEffect(() => {
     if (studioView !== 'editor') return undefined;
     const handleEditorShortcut = (event) => {
-      if (eventTargetAcceptsTextInput(event.target)) return;
+      if (event.defaultPrevented || event.target?.closest?.('[role="dialog"]') || eventTargetAcceptsTextInput(event.target)) return;
       const mod = event.ctrlKey || event.metaKey;
       const key = String(event.key || '').toLowerCase();
 
@@ -6128,49 +6134,14 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     : false;
   const workflowRenderReady = selectedLesson ? projectRenderReady(selectedLesson) : false;
   const workflowModerationStatus = selectedLesson
-    ? moderationStatusLabel(projectModerationStatus(selectedLesson, selectedModeration))
+    ? moderationStatusLabel(projectModerationStatus(selectedLesson, selectedModeration), t)
     : 'After draft';
-  const studioWorkflowSteps = [
-    {
-      key: 'edit',
-      label: 'Edit',
-      status: workflowHasChanges || !selectedLesson ? 'active' : 'complete',
-      detail: workflowHasChanges ? 'Draft changes' : 'Saved',
-    },
-    {
-      key: 'review',
-      label: 'Review',
-      status: !selectedLesson ? 'pending' : workflowCanPublish ? 'complete' : 'blocked',
-      detail: workflowModerationStatus,
-    },
-    {
-      key: 'render',
-      label: 'Render',
-      status: !selectedLesson ? 'pending' : workflowRenderReady ? 'complete' : latestRenderStatus ? 'active' : 'pending',
-      detail: selectedLesson ? projectStatusLabel(selectedLesson) : 'Not queued',
-    },
-    {
-      key: 'publish',
-      label: 'Publish',
-      status: selectedLesson?.is_published ? 'complete' : workflowRenderReady && workflowCanPublish ? 'active' : 'pending',
-      detail: selectedLesson?.is_published ? 'Live' : 'Draft',
-    },
-    {
-      key: 'watch',
-      label: 'Watch',
-      status: workflowRenderReady ? 'active' : 'pending',
-      detail: workflowRenderReady ? 'Preview ready' : 'After render',
-    },
-  ];
   const creatorRenderState = normalizedStatus(latestRenderStatus) || projectRawStatus(selectedLesson);
   const creatorRenderInFlight = ['queued', 'pending', 'running', 'processing', 'started'].includes(creatorRenderState);
   const creatorRenderFailed = creatorRenderState.includes('fail') || creatorRenderState.includes('error');
-  const creatorNeedsAttention = Boolean(
-    globalEditorError
-    || selectedLessonDirtyScope.moderationMessage
-    || selectedDraftBlocked
-    || creatorRenderFailed
-  );
+  const renderFailureDetail = creatorRenderFailed ? textValue(latestRenderStatus?.error_message).trim() : '';
+  const visualScanBlocked = renderFailureDetail === 'visual_moderation_blocked';
+  const visualOutage = moderationFindingsForStudio.some(isProviderUnavailableVisualIssue);
   const creatorStageChip = selectedLesson?.is_published
     ? { key: 'published', label: studioCopy.creatorStatusPublished, variant: 'success', icon: <Eye size={13} /> }
     : creatorRenderInFlight
@@ -6178,19 +6149,19 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       : workflowRenderReady
         ? { key: 'ready', label: studioCopy.creatorStatusReady, variant: 'success', icon: <Check size={13} /> }
         : { key: 'draft', label: studioCopy.creatorStatusDraft, variant: 'warning', icon: <FileText size={13} /> };
-  const creatorAiReady = Boolean(
-    selectedLesson
-    && avatarFeatureEnabled
-    && projectAvatarEnabled(selectedLesson)
-    && !avatarJobInFlight
+  const canPublishInEditor = Boolean(
+    !readOnlyReview && selectedLesson && Number(selectedLesson.user) === Number(user?.id)
+      && ['teacher', 'publisher'].includes(normalizeUserRole(user)),
   );
-  const creatorPublishReady = Boolean(selectedLesson && workflowRenderReady && workflowCanPublish && !selectedLesson.is_published);
-  const creatorHeaderChips = [
-    selectedLesson ? creatorStageChip : { key: 'local-draft', label: studioCopy.creatorStatusDraft, variant: 'warning', icon: <FileText size={13} /> },
-    creatorAiReady ? { key: 'ai-ready', label: studioCopy.creatorAiReady, variant: 'accent', icon: <Sparkles size={13} /> } : null,
-    creatorPublishReady ? { key: 'publish-ready', label: studioCopy.creatorPublishReady, variant: 'success', icon: <Check size={13} /> } : null,
-    creatorNeedsAttention ? { key: 'needs-attention', label: studioCopy.creatorNeedsAttention, variant: 'danger', icon: <AlertTriangle size={13} /> } : null,
-  ].filter(Boolean);
+  const creatorPublishReady = Boolean(
+    canPublishInEditor && selectedLesson.status === 'ready' && selectedModeration?.can_publish === true
+      && !selectedLesson.is_published && !loadingModeration && !creatorRenderInFlight && !creatorRenderFailed
+      && !workflowHasChanges && !selectedDraftRenderRequired && !draftConflict,
+  );
+  const publishAvailability = t(!workflowRenderReady || selectedDraftRenderRequired
+    ? 'ux5.publishNeedsRender'
+    : workflowHasChanges ? 'ux5.publishNeedsSavedDraft' : 'ux5.publishNeedsReview');
+  const creatorHeaderChips = [creatorStageChip];
   const creatorDuration = creatorDurationLabel(selectedLesson, transcriptPages, previewLesson);
   const creatorLanguage = creatorLanguageLabel(previewSubtitleSummary);
   const creatorVoice = ttsProviderLabel(selectedLesson?.tts_settings, studioCopy);
@@ -6199,32 +6170,83 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
     creatorVoice ? { key: 'voice', label: studioCopy.creatorVoiceLabel, value: creatorVoice } : null,
     creatorLanguage ? { key: 'language', label: studioCopy.creatorLanguageLabel, value: creatorLanguage } : null,
     creatorDuration ? { key: 'duration', label: studioCopy.creatorDurationLabel, value: creatorDuration } : null,
-    editorLastSavedAt ? { key: 'last-saved', label: studioCopy.lastSaved, value: editorLastSavedAt } : null,
   ].filter(Boolean);
-  const creatorBlockerDetail = (
-    globalEditorError
-    || selectedLessonDirtyScope.moderationMessage
-    || (selectedDraftBlocked ? selectedDraftStatusMessage : '')
-  );
-  const inspectorAttentionCount = [
-    globalEditorError,
-    selectedLessonDirtyScope.moderationMessage,
+  const rerenderBlockMessage = localizeServiceMessage(t, selectedLessonDirtyScope.moderationMessage);
+  const publicationBlockMessage = selectedLesson && !workflowCanPublish && !loadingModeration
+    ? localizeServiceMessage(t, moderationMessage(selectedLesson, selectedModeration))
+    : '';
+  const visualBlockState = visualRenderCurrent && [
+    'provider_unavailable', 'review_required', 'review_pending', 'rejected', 'invalidated', 'revoked', 'moderation_blocked',
+  ].includes(visualRenderState)
+    ? visualRenderState
+    : visualScanBlocked && visualRender?.can_rerender !== true && !creatorRenderInFlight
+      ? (visualOutage ? 'provider_unavailable' : 'moderation_blocked')
+      : '';
+  const visualBlockMessage = visualBlockState ? t('studio.visualRender_' + visualBlockState) : '';
+  const editorModerationNotices = [...new Set([
+    visualBlockMessage,
     selectedDraftBlocked ? selectedDraftStatusMessage : '',
-    creatorRenderFailed ? studioCopy.renderFailed : '',
-    partialRenderPreviewError,
-  ].filter(Boolean).length;
+    publicationBlockMessage,
+    visualBlockMessage && rerenderBlockMessage === t('studio.visualRender_scan_pending') ? '' : rerenderBlockMessage,
+  ].filter(Boolean))];
+  const visualOutageInSummary = ['provider_unavailable', 'review_required'].includes(visualBlockState);
+  const selectedWarning = selectedScene?.moderationWarning;
+  const selectedTimelineWarning = visualOutageInSummary && sceneWarningOnlyProviderOutage(selectedWarning)
+    ? null : selectedWarning;
+  const studioWorkflowSteps = [
+    {
+      key: 'edit',
+      label: t('ux5.editStep'),
+      status: !selectedLesson ? 'pending' : workflowHasChanges ? 'active' : 'complete',
+      detail: t(!selectedLesson || workflowHasChanges ? 'common.draft' : 'ux5.saved'),
+    },
+    {
+      key: 'review',
+      label: t('ux5.reviewStep'),
+      status: !selectedLesson || loadingModeration ? 'pending' : visualBlockState ? 'blocked' : workflowCanPublish ? 'complete' : 'pending',
+      detail: visualBlockState ? t('ux5.reviewRequired') : selectedLesson && !loadingModeration ? workflowModerationStatus : t('common.pending'),
+    },
+    {
+      key: 'render',
+      label: t('ux5.renderStep'),
+      status: creatorRenderInFlight ? 'active' : (visualBlockState || creatorRenderFailed) ? 'blocked' : workflowRenderReady ? 'complete' : 'pending',
+      detail: creatorRenderInFlight ? t('common.processing') : visualBlockState ? t('ux5.blocked')
+        : creatorRenderFailed ? t('common.failed') : workflowRenderReady ? t('common.ready') : t('common.pending'),
+    },
+    {
+      key: 'publish',
+      label: studioCopy.creatorPublish,
+      status: selectedLesson?.is_published ? 'complete' : workflowRenderReady && !creatorPublishReady ? 'blocked' : 'pending',
+      detail: selectedLesson?.is_published ? t('common.published') : creatorPublishReady ? t('common.ready')
+        : workflowRenderReady ? t('ux5.blocked') : t('common.pending'),
+    },
+  ];
+  const selectedTimelineNotice = selectedTimelineWarning
+    ? sceneModerationWarningMessage(selectedTimelineWarning, t)
+    : '';
+  const selectedTimelineTiming = selectedScene?.page && sceneTimingLabel(selectedScene.page);
+  const openEditorModeration = () => {
+    setCompactWorkspace('inspector');
+    setActiveEditorPanel('moderation');
+    requestAnimationFrame(() => {
+      const tab = document.getElementById('studio-inspector-tab-moderation');
+      tab?.focus({ preventScroll: true });
+      tab?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    });
+  };
+  const creatorBlockerDetail = globalEditorError || editorModerationNotices[0];
   const activeEditorPanelLabel = editorPanelLabel(activeEditorPanel);
   const compactWorkspaceOptions = [
     {
       key: 'slides',
       label: studioCopy.compactWorkspaceScenes,
-      detail: `${sceneItems.length} ${studioCopy.slideCount}`,
+      detail: formatNumber(sceneItems.length),
       controls: 'studio-compact-slides-workspace',
     },
     {
       key: 'canvas',
       label: studioCopy.compactWorkspaceCanvas,
-      detail: selectedScene?.label || studioCopy.inspectorSceneFallback,
+      detail: selectedScene ? t('ux2.slideNumber', { number: formatNumber(selectedPageIndex + 1) }) : studioCopy.inspectorSceneFallback,
       controls: 'studio-compact-canvas-workspace',
     },
     {
@@ -6328,17 +6350,8 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       variant: 'secondary',
     };
   }
-  const creatorSecondaryActions = selectedLesson && workflowRenderReady && creatorPrimaryAction?.key !== 'preview' && creatorPrimaryAction?.key !== 'watch'
-    ? [{
-      key: 'preview',
-      label: selectedLesson.is_published ? studioCopy.creatorPreviewInWatch : studioCopy.creatorPreviewDraft,
-      icon: <Eye size={16} />,
-      onClick: () => openPreviewForProject(selectedLesson),
-      variant: 'secondary',
-    }]
-    : [];
   const guidanceModerationStatus = selectedLesson ? projectModerationStatus(selectedLesson, selectedModeration) : '';
-  const guidanceModerationLabel = selectedLesson ? moderationStatusLabel(guidanceModerationStatus) : '';
+  const guidanceModerationLabel = selectedLesson ? moderationStatusLabel(guidanceModerationStatus, t) : '';
   const guidanceTranscriptReady = selectedLesson ? transcriptPages.length > 0 : Boolean(sourceFile);
   const guidanceSubtitleGenerating = Boolean(pendingSubtitleGeneration) || Boolean(generatingSubtitleTrack);
   const guidanceAvatarState = avatarTaskState(selectedLesson);
@@ -6548,12 +6561,13 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       }
       : null,
   ].filter(Boolean);
+  const actionInSaveToolbar = ['save', 'render', 'publish', 'preview', 'watch'].includes(creatorPrimaryAction?.key);
   const studioGuidanceNextAction = {
     title: creatorNextActionTitle,
     detail: creatorNextActionDetail,
-    action: !selectedLesson && !sourceFile ? null : creatorPrimaryAction,
+    action: actionInSaveToolbar || (!selectedLesson && !sourceFile) ? null : creatorPrimaryAction,
     showTitle: false,
-    showDetail: false,
+    showDetail: actionInSaveToolbar,
   };
   const studioFirstRunOptions = [
     {
@@ -6563,7 +6577,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       description: studioCopy.startUploadDescription,
       badge: studioCopy.startRecommendedBadge,
       actionLabel: studioCopy.startUploadAction,
-      onAction: () => setCreateModalOpen(true),
+      onAction: openCreateLesson,
       disabled: submitting,
     },
     {
@@ -6635,57 +6649,59 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
   }
 
   return (
-    <div className="min-w-0 max-w-full space-y-4 overflow-x-hidden">
-      <section className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-3 overflow-x-hidden">
+    <div className="min-w-0 max-w-full space-y-3 pb-6 pt-1">
+      <section className="grid min-w-0 max-w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 lg:flex lg:flex-wrap lg:justify-between border-b border-[var(--border-subtle)] pb-3">
         <div className="min-w-0">
-          <p className="label-sm">Studio Workspace</p>
-          <h1 className="title-lg mt-1 text-[var(--text-primary)]">
-            {readOnlyReview ? 'Read-only Lesson Review' : 'Lesson Studio'}
+          <h1 className="headline-md text-[var(--text-primary)]">
+            {readOnlyReview ? 'Read-only Lesson Review' : t('studio.title')}
           </h1>
-          <p className="mt-0.5 max-w-2xl text-xs text-[var(--text-secondary)]">
-            Shape the script, scene, render, and release path without leaving the workspace.
-          </p>
         </div>
 
         {!readOnlyReview && (
-        <div className="inline-flex max-w-full flex-wrap rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)] p-1 shadow-token-xs">
-          <button
-            type="button"
-            className={`focus-ring motion-interactive rounded-lg px-3 py-1.5 text-sm font-medium ${
-              studioView === 'lessons'
-                ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-            aria-current={studioView === 'lessons' ? 'page' : undefined}
-            onClick={() => setStudioLocation('lessons')}
-          >
-            My Lessons
-          </button>
-          <button
-            type="button"
-            className={`focus-ring motion-interactive rounded-lg px-3 py-1.5 text-sm font-medium ${
-              studioView === 'editor'
-                ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-            aria-current={studioView === 'editor' ? 'page' : undefined}
-            onClick={() => setStudioLocation('editor')}
-          >
-            Studio Editor
-          </button>
-          <button
-            type="button"
-            className={`focus-ring motion-interactive rounded-lg px-3 py-1.5 text-sm font-medium ${
-              studioView === 'playlists'
-                ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-            aria-current={studioView === 'playlists' ? 'page' : undefined}
-            onClick={() => setStudioLocation('playlists')}
-          >
-            Playlists
-          </button>
-        </div>
+          <div className="contents lg:flex lg:max-w-full lg:flex-wrap lg:items-center lg:gap-2">
+            <div className="col-span-2 row-start-2 inline-flex w-fit max-w-full flex-wrap rounded-xl lg:w-auto border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)] p-1 shadow-token-xs">
+              <button
+                type="button"
+                className={`focus-ring motion-interactive rounded-lg px-3 py-1.5 text-sm font-medium ${
+                  studioView === 'lessons'
+                    ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+                aria-current={studioView === 'lessons' ? 'page' : undefined}
+                onClick={() => setStudioLocation('lessons')}
+              >
+                {t('studio.myLessons')}
+              </button>
+              <button
+                type="button"
+                className={`focus-ring motion-interactive rounded-lg px-3 py-1.5 text-sm font-medium ${
+                  studioView === 'editor'
+                    ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+                aria-current={studioView === 'editor' ? 'page' : undefined}
+                onClick={() => setStudioLocation('editor')}
+              >
+                {t('studio.editor')}
+              </button>
+              <button
+                type="button"
+                className={`focus-ring motion-interactive rounded-lg px-3 py-1.5 text-sm font-medium ${
+                  studioView === 'playlists'
+                    ? 'bg-[var(--surface-container-highest)] text-[var(--accent-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+                aria-current={studioView === 'playlists' ? 'page' : undefined}
+                onClick={() => setStudioLocation('playlists')}
+              >
+                {t('ux2.playlists')}
+              </button>
+            </div>
+            <Button size="sm" className="col-start-2 row-start-1" onClick={openCreateLesson} disabled={submitting}>
+              <Upload size={16} aria-hidden="true" />
+              {studioCopy.startUploadAction}
+            </Button>
+          </div>
         )}
       </section>
 
@@ -6717,7 +6733,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
         </>
       )}
 
-      {submitError && (
+      {submitError && !createModalOpen && (
         <SurfaceCard className="rounded-2xl bg-[color:var(--feedback-danger-bg)] p-4">
           <p className="text-sm text-[color:var(--feedback-danger-fg)]">{submitError}</p>
         </SurfaceCard>
@@ -6726,7 +6742,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
       {studioView === 'playlists' ? (
         <PlaylistManager projects={projects} />
       ) : studioView === 'lessons' ? (
-        <section className="grid min-w-0 max-w-full gap-5 overflow-x-hidden xl:grid-cols-[minmax(0,1fr)_minmax(24rem,29rem)] 2xl:grid-cols-[minmax(0,1fr)_30rem]">
+        <section className="grid min-w-0 max-w-full gap-5 overflow-x-hidden lg:grid-cols-[minmax(0,1fr)_minmax(18rem,26rem)]">
           <div className="min-w-0 space-y-5">
             {showLessonsFirstRunGuidance && (
               <StudioFirstRunOnboarding
@@ -6737,24 +6753,22 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
             )}
             <SurfaceCard elevated className="overflow-hidden p-0">
               <div
-                className="relative min-h-[320px] overflow-hidden rounded-[1.5rem] bg-[var(--hero-fallback)] bg-cover bg-center sm:min-h-[360px]"
-                style={selectedLessonCoverBackgroundUrl ? { backgroundImage: `url("${selectedLessonCoverBackgroundUrl}")` } : undefined}
+                className="grid items-start gap-4 bg-[var(--surface-container)] p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto]"
               >
-                <div className="absolute inset-0 bg-[linear-gradient(125deg,rgba(6,10,16,0.2)_0%,rgba(6,10,16,0.62)_60%,rgba(6,10,16,0.88)_100%)]" />
-                <div className="relative z-10 flex h-full flex-col justify-end gap-4 px-5 py-6 sm:px-7 sm:py-8">
-                  <p className="label-sm text-[color:var(--media-text-on-image)]">Selected Lesson</p>
-                  <h2 className="headline-md text-[color:var(--media-text-on-image)]">
+                <div className="flex min-w-0 flex-col gap-3">
+                  <p className="label-sm text-[var(--accent-primary)]">Selected Lesson</p>
+                  <h2 dir="auto" className="headline-md text-[var(--text-primary)]">
                     {selectedLesson?.title || 'No lesson selected'}
                   </h2>
-                  <p className="max-w-2xl text-sm text-[color:var(--media-text-on-image)] opacity-90">
+                  <p dir="auto" className="max-w-2xl text-sm text-[var(--text-secondary)]">
                     {selectedLesson?.description || 'Select a lesson from the right rail to inspect transcript, notes, and publishing metadata.'}
                   </p>
 
-                  <div className="flex flex-wrap gap-2 text-xs text-[color:var(--media-text-on-image)] opacity-90">
-                    <span className="rounded-full bg-[color:var(--media-pill-bg)] px-3 py-1.5">
+                  <div className="flex flex-wrap gap-2 text-xs text-[var(--text-secondary)]">
+                    <span className="rounded-full bg-[var(--surface-muted)] px-3 py-1.5">
                       {selectedLesson?.category_name || 'Uncategorized'}
                     </span>
-                    <span className="rounded-full bg-[color:var(--media-pill-bg)] px-3 py-1.5">
+                    <span className="rounded-full bg-[var(--surface-muted)] px-3 py-1.5">
                       {selectedLesson ? safeDateLabel(selectedLesson.created_at) : 'Recent'}
                     </span>
                     {selectedLesson && (
@@ -6769,11 +6783,11 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                     )}
                     {selectedLesson && (
                       <span className={`rounded-full px-3 py-1.5 ${moderationStatusTone(projectModerationStatus(selectedLesson, selectedModeration))}`}>
-                        Moderation: {moderationStatusLabel(projectModerationStatus(selectedLesson, selectedModeration))}
+                        Moderation: {moderationStatusLabel(projectModerationStatus(selectedLesson, selectedModeration), t)}
                       </span>
                     )}
                     {avatarFeatureEnabled && selectedLesson && (
-                      <span className="rounded-full bg-[color:var(--media-pill-bg)] px-3 py-1.5">
+                      <span className="rounded-full bg-[var(--surface-muted)] px-3 py-1.5">
                         {avatarStatusLabel(selectedLesson)}
                       </span>
                     )}
@@ -6885,6 +6899,9 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                     )}
                   </div>
                 </div>
+                {selectedLessonCoverBackgroundUrl && (
+                  <img src={selectedLessonCoverBackgroundUrl} alt="" className="aspect-video w-full rounded-control object-cover sm:max-w-64" />
+                )}
               </div>
             </SurfaceCard>
 
@@ -7125,7 +7142,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                             aria-current={selected ? 'true' : undefined}
                             className={`focus-ring motion-studio-selection min-w-[13rem] rounded-2xl p-3 text-start ${
                               selected
-                                ? `border ${hasModerationWarning ? 'border-[color:var(--status-warning-fg)]' : 'border-[color:rgba(208,188,255,0.55)]'} bg-[color:rgba(208,188,255,0.12)]`
+                                ? `border ${hasModerationWarning ? 'border-[color:var(--status-warning-fg)]' : 'border-[var(--accent-primary)]'} bg-[var(--hover-accent-soft)]`
                                 : hasModerationWarning
                                   ? 'border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] hover:bg-[color:var(--hover-surface)]'
                                   : 'token-surface hover:bg-[color:var(--hover-surface)]'
@@ -7154,7 +7171,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                               <p className={`mt-2 text-xs font-semibold ${
                                 hasModerationWarning ? 'text-[color:var(--status-warning-fg)]' : 'text-[color:var(--status-info-fg)]'
                               }`}>
-                                {sceneModerationWarningMessage(scene.moderationWarning)}
+                                {sceneModerationWarningMessage(scene.moderationWarning, t)}
                               </p>
                             )}
                             <p className="mt-2 text-[0.68rem] text-[var(--text-secondary)]">{scene.timing}</p>
@@ -7255,22 +7272,22 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                     </div>
                   ))}
                 </div>
-              ) : projectsError && filteredProjects.length === 0 ? (
-                <div className="rounded-2xl bg-[color:var(--feedback-danger-bg)] p-3 text-sm font-medium text-[color:var(--feedback-danger-fg)]">
-                  {projectsError}
-                </div>
               ) : (
                 <>
                   {projectsError && (
-                    <div className="rounded-2xl bg-[color:var(--feedback-danger-bg)] p-3 text-xs font-medium text-[color:var(--feedback-danger-fg)]">
-                      {projectsError}
+                    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-[var(--feedback-danger-bg)] p-3 text-sm text-[var(--feedback-danger-fg)]">
+                      <p>{t('ux5.studioLoadError')}</p>
+                      <Button size="sm" variant="secondary" onClick={() => refreshProjects({ preserveOnError: true })}>
+                        {t('common.retry')}
+                      </Button>
                     </div>
                   )}
-                  {filteredProjects.length === 0 ? (
+                  {filteredProjects.length === 0 && !projectsError && (
                     <p className="rounded-2xl token-surface p-3 text-sm text-[var(--text-secondary)]">
                       {activeProjectSearchQuery ? 'No lessons match the current search.' : studioCopy.noProjectEmptyLessons}
                     </p>
-                  ) : filteredProjects.map((project) => {
+                  )}
+                  {filteredProjects.map((project) => {
                     const projectModeration = moderationByProject[project.id] || null;
                     return (
                     <article
@@ -7298,7 +7315,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                             {projectPublicationLabel(project)}
                           </span>
                           <span className={`max-w-full break-words rounded-full px-2 py-0.5 [overflow-wrap:anywhere] ${moderationStatusTone(projectModerationStatus(project, projectModeration))}`}>
-                            Moderation: {moderationStatusLabel(projectModerationStatus(project, projectModeration))}
+                            Moderation: {moderationStatusLabel(projectModerationStatus(project, projectModeration), t)}
                           </span>
                           {avatarFeatureEnabled && (projectAvatarEnabled(project) || avatarProcessingStatus(project) !== 'none') && (
                             <span className="max-w-full break-words rounded-full bg-[color:var(--surface-muted)] px-2 py-0.5 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
@@ -7380,7 +7397,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
           <StudioCreatorHeader
             copy={studioCopy}
             title={selectedLesson ? editorTitle || selectedLesson.title : editorTitle || studioCopy.creatorNewLessonDraft}
-            description={selectedLesson?.description || studioCopy.creatorDescriptionFallback}
+            description={selectedLesson ? '' : studioCopy.creatorDescriptionFallback}
             metadata={creatorMetadata}
             chips={creatorHeaderChips}
             nextActionTitle={creatorNextActionTitle}
@@ -7390,30 +7407,63 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
             renderStatus={latestRenderStatus}
             projectStatus={selectedLesson?.status}
             showNextAction={false}
+            showRenderStatus={!(visualScanBlocked && visualBlockMessage)}
+            actions={selectedLesson && (
+              <>
+                {workflowRenderReady && (
+                  <Button size="sm" variant="secondary" onClick={() => openPreviewForProject(selectedLesson)}>
+                    <Eye size={15} aria-hidden="true" />
+                    {selectedLesson.is_published ? studioCopy.creatorWatch : studioCopy.creatorPreviewDraft}
+                  </Button>
+                )}
+                {canPublishInEditor && (
+                  <Button
+                    size="sm"
+                    variant={selectedLesson.is_published ? 'secondary' : 'primary'}
+                    onClick={() => handlePublishToggle(selectedLesson, !selectedLesson.is_published)}
+                    disabled={Boolean(globalEditorActionBusy) || (!selectedLesson.is_published && !creatorPublishReady)}
+                    aria-busy={globalEditorActionBusy === 'publish'}
+                    title={!selectedLesson.is_published && !creatorPublishReady ? publishAvailability : undefined}
+                    aria-describedby={!selectedLesson.is_published && !creatorPublishReady ? 'studio-publish-requirement' : undefined}
+                  >
+                    {selectedLesson.is_published ? <EyeOff size={15} aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
+                    {selectedLesson.is_published ? t('ux5.unpublish') : studioCopy.creatorPublish}
+                  </Button>
+                )}
+                {canPublishInEditor && !selectedLesson.is_published && !creatorPublishReady && (
+                  <span id="studio-publish-requirement" className="sr-only">{publishAvailability}</span>
+                )}
+              </>
+            )}
           />
-          <StudioWorkflowStrip steps={studioWorkflowSteps} />
-          <StudioSmartGuidance
-            copy={studioCopy}
-            status={studioGuidanceStatus}
-            title={studioCopy.guidanceTitle}
-            summary={studioGuidanceSummary}
-            readiness={studioGuidanceReadiness}
-            blockers={studioGuidanceBlockers}
-            nextAction={studioGuidanceNextAction}
-            secondaryActions={creatorSecondaryActions}
-            compact
-            className="max-xl:p-3"
-          />
+          {editorModerationNotices.length > 0 && (
+            <section
+              aria-labelledby="studio-workflow-notice-title"
+              data-testid="studio-workflow-notice"
+              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-control border border-[var(--status-warning-fg)] bg-[var(--status-warning-bg)] px-3 py-2 text-[var(--status-warning-fg)]"
+            >
+              <div className="min-w-0 space-y-1 text-sm leading-snug sm:leading-5" aria-live="polite">
+                <h2 id="studio-workflow-notice-title" className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle size={16} className="shrink-0" aria-hidden="true" />
+                  {t(visualScanBlocked && visualBlockMessage ? 'studio.visualRender_blockedHeading' : 'ux2.moderation')}
+                </h2>
+                {editorModerationNotices.map((message) => <p key={message} dir="auto" className="[overflow-wrap:anywhere]">{message}</p>)}
+              </div>
+              <Button size="sm" variant="secondary" onClick={openEditorModeration}>
+                {studioCopy.guidanceOpenModeration}
+              </Button>
+            </section>
+          )}
           <StudioCompactWorkspaceSwitcher
             copy={studioCopy}
             activeWorkspace={compactWorkspace}
             workspaces={compactWorkspaceOptions}
             onWorkspaceChange={setCompactWorkspace}
-            className="xl:hidden"
+            className="sticky top-[4.25rem] z-20 xl:hidden"
           />
           <section
             data-testid="studio-editor-layout"
-            className="grid min-w-0 max-w-full gap-4 overflow-x-hidden xl:grid-cols-[12rem_minmax(0,1.35fr)_minmax(18rem,22rem)] 2xl:grid-cols-[13rem_minmax(0,1.6fr)_24rem]"
+            className="grid min-w-0 max-w-full scroll-mt-20 items-start gap-3 xl:grid-cols-[clamp(9rem,12vw,13rem)_minmax(0,1fr)_clamp(19rem,25vw,26rem)]"
           >
             <StudioSlideRail
               id="studio-compact-slides-workspace"
@@ -7439,71 +7489,33 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
               <section
                 data-testid="studio-canvas-panel"
                 aria-labelledby="studio-canvas-heading"
-                className="motion-studio-panel min-w-0 space-y-3 overflow-hidden sm:space-y-4"
+                className="motion-studio-panel flex min-w-0 flex-col gap-3"
               >
-                <h2 id="studio-canvas-heading" className="sr-only">Scene canvas</h2>
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-high)] p-2 shadow-token-xs sm:p-3">
+                <h2 id="studio-canvas-heading" className="sr-only">{studioCopy.compactWorkspaceCanvas}</h2>
+                <div className="rounded-card border border-[var(--border-subtle)] bg-[var(--surface-container)] p-2 shadow-token-xs sm:p-3">
                   <div
                     key={selectedScene?.key || 'empty-scene-preview'}
                     data-testid="studio-canvas-stage"
                     role="group"
                     aria-labelledby="studio-canvas-heading"
-                    className={`motion-studio-canvas relative mx-auto overflow-hidden rounded-xl ring-1 ring-[color:var(--border-subtle)] ${
+                    className={`motion-studio-canvas relative mx-auto aspect-video w-full max-w-[min(68rem,96dvh)] overflow-hidden rounded-lg [container-type:inline-size] ring-1 ring-[color:var(--border-subtle)] ${
                       selectedSceneMode === 'whiteboard'
                         ? 'bg-white'
                         : 'bg-[var(--video-stage-bg)]'
                     }`}
-                    style={{
-                      aspectRatio: '3 / 2',
-                      maxHeight: 'min(76vh, 34rem)',
-                      width: 'min(100%, 51rem)',
-                    }}
                   >
                     {selectedSceneBackgroundImageUrl || (!selectedLesson && coverPreviewUrl) ? (
                       <img
                         src={selectedSceneBackgroundImageUrl || coverPreviewUrl}
-                        alt="Selected scene preview"
+                        alt={t('studio.selectedScenePreview')}
                         className={`absolute inset-0 h-full w-full ${
                           selectedSceneMode === 'custom' ? 'opacity-90' : 'opacity-100'
                         }`}
                         style={{ objectFit: backgroundObjectFit(selectedSceneFit) }}
                       />
-                    ) : (
-                      <div className={`absolute inset-0 flex items-center justify-center ${
-                        selectedSceneMode === 'whiteboard'
-                          ? 'bg-white text-slate-500'
-                          : 'bg-[var(--surface-container-high)] text-[var(--text-secondary)]'
-                      }`}>
-                        <div className="text-center">
-                          <p className="text-5xl font-bold text-[var(--accent-primary)]">{selectedPageIndex + 1}</p>
-                          <p className="mt-2 text-sm font-semibold">{selectedScene?.label || 'No scene selected'}</p>
-                        </div>
-                      </div>
-                    )}
-                    {selectedSceneMode !== 'whiteboard' && (
-                      <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(5,8,14,0.02)_0%,rgba(5,8,14,0.2)_64%,rgba(5,8,14,0.42)_100%)]" />
-                    )}
-
-                    <div className={`absolute inset-x-3 top-3 flex flex-wrap items-center justify-between gap-1.5 text-[0.68rem] sm:inset-x-5 sm:top-5 sm:gap-2 sm:text-xs ${
-                      selectedSceneMode === 'whiteboard' ? 'text-slate-700' : 'text-white/85'
-                    }`}>
-                      <span className={`rounded-full px-2 py-1 sm:px-3 sm:py-1.5 ${
-                        selectedSceneMode === 'whiteboard' ? 'bg-slate-100' : 'bg-black/35'
-                      }`}>
-                        {selectedScene?.label || 'No scene selected'}
-                      </span>
-                      <span className={`rounded-full px-2 py-1 sm:px-3 sm:py-1.5 ${sceneStatusTone(selectedScene?.status || 'draft')}`}>
-                        {selectedScene?.status || 'draft'}
-                      </span>
-                      <span className={`rounded-full px-2 py-1 sm:px-3 sm:py-1.5 ${
-                        selectedSceneMode === 'whiteboard' ? 'bg-slate-100' : 'bg-black/35'
-                      }`}>
-                        {sceneModeLabel(selectedSceneMode)}
-                      </span>
-                    </div>
-
-                    {selectedSceneMode !== 'original' ? (
-                      <div className="absolute inset-x-3 bottom-12 top-12 flex items-center justify-center text-start sm:inset-x-6 sm:bottom-16 sm:top-16">
+                    ) : null}
+                    {selectedSceneMode !== 'original' && !savedDesigner ? (
+                      <div className="absolute inset-[6%] flex items-center justify-center text-start">
                         <div
                           className={`max-h-full w-full overflow-hidden rounded-xl ${
                           selectedSceneMode === 'whiteboard'
@@ -7534,63 +7546,96 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                             dir={selectedSceneTextDirection}
                             style={{
                               direction: selectedSceneTextDirection,
-                              fontSize: selectedSceneTextLayout.fontSize,
+                              fontSize: `min(${selectedSceneTextLayout.fontSize}, max(0.75rem, 4.5cqw))`,
                               lineHeight: selectedSceneTextLayout.lineHeight,
                               textAlign: selectedSceneTextDirection === 'rtl' ? 'right' : 'left',
                             }}
                           >
-                            {selectedSceneFullText || 'Select a transcript page or import a source file to start authoring scenes.'}
+                            {selectedSceneFullText || (!selectedScene ? t('studio.noSceneSelected') : '')}
                           </p>
                         </div>
                       </div>
-                    ) : (
-                      <div className="absolute inset-x-3 bottom-12 flex justify-center sm:inset-x-5 sm:bottom-14">
-                        <span className="max-w-[92%] rounded-full bg-black/55 px-3 py-1.5 text-center text-xs font-medium text-white shadow-sm">
-                          Original mode displays the source screenshot. Source Background keeps slide design but replaces source text with editable text.
+                    ) : !selectedSceneBackgroundImageUrl && (
+                      <p className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[var(--surface-container-low)] p-4 text-center text-sm text-[var(--text-secondary)]">
+                        <ImagePlus size={25} className="text-[var(--accent-primary)]" aria-hidden="true" />
+                        {selectedScene ? t('studio.noOriginalPreview') : studioCopy.noSlidesHint}
+                      </p>
+                    )}
+                  </div>
+                  <div data-testid="studio-canvas-timeline" className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 px-1">
+                    <h3 className="min-w-0 flex-1 basis-36 text-sm font-semibold [overflow-wrap:anywhere]" dir="auto">
+                      {selectedScene?.title || selectedScene?.label || studioCopy.compactWorkspaceCanvas}
+                    </h3>
+                    {selectedScene && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          className="header-icon disabled:opacity-40"
+                          aria-label={t('ux5.previousSlide')}
+                          disabled={selectedPageIndex <= 0}
+                          onClick={() => handleSelectScene(sceneItems[selectedPageIndex - 1], selectedPageIndex - 1)}
+                        >
+                          <ChevronLeft size={18} className="rtl:scale-x-[-1]" aria-hidden="true" />
+                        </button>
+                        <span role="status" className="text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
+                          {t('studio.scenePosition', { current: formatNumber(selectedPageIndex + 1), total: formatNumber(sceneItems.length) })}
                         </span>
+                        <button
+                          type="button"
+                          className="header-icon disabled:opacity-40"
+                          aria-label={t('ux5.nextSlide')}
+                          disabled={selectedPageIndex >= sceneItems.length - 1}
+                          onClick={() => handleSelectScene(sceneItems[selectedPageIndex + 1], selectedPageIndex + 1)}
+                        >
+                          <ChevronRight size={18} className="rtl:scale-x-[-1]" aria-hidden="true" />
+                        </button>
                       </div>
                     )}
-
-                    <div className="absolute inset-x-3 bottom-3 space-y-2 sm:inset-x-5 sm:bottom-5 sm:space-y-3">
-                      <div className={`h-1 rounded-full ${selectedSceneMode === 'whiteboard' ? 'bg-slate-200' : 'bg-white/20'}`}>
-                        <div
-                          className="h-full rounded-full bg-[image:var(--accent-gradient)]"
-                          style={{ width: `${sceneItems.length ? ((selectedPageIndex + 1) / sceneItems.length) * 100 : 0}%` }}
-                        />
-                      </div>
-                      <div className={`flex items-center justify-between text-xs ${
-                        selectedSceneMode === 'whiteboard' ? 'text-slate-600' : 'text-white/75'
-                      }`}>
-                        <span>{selectedScene?.timing || 'No timing yet'}</span>
-                        <span>{sceneItems.length} scenes</span>
-                      </div>
-                    </div>
                   </div>
+                  {selectedTimelineNotice && !editorModerationNotices.includes(selectedTimelineNotice) && (
+                    <p role="status" className="mx-1 mb-2 rounded-control bg-[var(--status-warning-bg)] px-2.5 py-2 text-xs font-semibold text-[var(--status-warning-fg)]">
+                      {selectedTimelineNotice}
+                    </p>
+                  )}
+
                 </div>
+
+                <StudioWorkflowStrip steps={studioWorkflowSteps} />
+                {selectedScene?.page && (
+                  <StudioDetailDisclosure label={t('ux2.sceneDetails')} className="bg-[var(--surface-elevated)]">
+                    <dl className="grid gap-2 text-xs text-[var(--text-secondary)] sm:grid-cols-3">
+                      {selectedScene.sourceType && (
+                        <div><dt>{t('ux2.sceneSource')}</dt><dd className="font-semibold uppercase text-[var(--text-primary)]"><bdi>{selectedScene.sourceType}</bdi></dd></div>
+                      )}
+                      <div><dt>{t('ux2.mode')}</dt><dd className="font-semibold text-[var(--text-primary)]">{sceneModeLabel(selectedSceneMode, t)}</dd></div>
+                      <div><dt>{t('ux2.sceneTiming')}</dt><dd className="font-semibold text-[var(--text-primary)]">{selectedTimelineTiming ? <bdi>{selectedTimelineTiming}</bdi> : t('studio.noTiming')}</dd></div>
+                    </dl>
+                  </StudioDetailDisclosure>
+                )}
 
                 <div className="grid gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)]/80 p-3 md:grid-cols-2">
                   <label className="block text-sm text-[var(--text-secondary)]">
-                    Lesson title
+                    {t('studio.lessonTitle')}
                     <input
                       value={editorTitle}
                       onChange={(event) => setEditorTitle(event.target.value)}
                       type="text"
                       readOnly={readOnlyReview}
                       disabled={readOnlyReview}
-                      placeholder="The Quantum Physics Masterclass"
+                      placeholder={t('studio.lessonTitlePlaceholder')}
                       className="focus-ring mt-1 h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-[var(--text-primary)]"
                     />
                   </label>
 
                   <label className="block text-sm text-[var(--text-secondary)]">
-                    Category
+                    {t('studio.category')}
                     <input
                       value={editorCategory}
                       onChange={(event) => setEditorCategory(event.target.value)}
                       list="studio-editor-categories"
                       readOnly={readOnlyReview}
                       disabled={readOnlyReview}
-                      placeholder="AI Product, Design, Storytelling"
+                      placeholder={t('studio.categoryPlaceholder')}
                       className="focus-ring mt-1 h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 text-[var(--text-primary)]"
                     />
                     <datalist id="studio-editor-categories">
@@ -7631,144 +7676,60 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                   </div>
                 )}
 
-                <div data-testid="studio-canvas-timeline" className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-lowest)]/70 p-2.5">
-                  <div className="flex items-center justify-between">
-                    <p className="label-sm">Timeline</p>
-                    <span className="text-xs text-[var(--text-secondary)]">{sceneItems.length} blocks</span>
-                  </div>
-                  <div className="rail-scroll mt-3 flex gap-2 overflow-x-auto pb-2">
-                    {sceneItems.map((scene, index) => {
-                      const selected = scene.key === selectedScene?.key;
-                      const isWhiteboard = scene.backgroundMode === 'whiteboard';
-                      const hasModerationWarning = moderationWarningIsFlagged(scene.moderationWarning);
-                      const hasModerationNotice = Boolean(scene.moderationWarning);
-                      const modeTone = isWhiteboard
-                        ? 'bg-white text-slate-800'
-                        : scene.backgroundMode === 'custom' || scene.backgroundMode === 'source_background'
-                          ? 'bg-[color:var(--status-info-bg)] text-[color:var(--status-info-fg)]'
-                          : 'bg-[color:var(--surface-muted)] text-[var(--text-secondary)]';
-                      return (
-                        <button
-                          key={scene.key}
-                          type="button"
-                          onClick={() => handleSelectScene(scene, index)}
-                          aria-current={selected ? 'true' : undefined}
-                          className={`focus-ring motion-studio-selection min-w-48 rounded-xl p-2 text-start ${
-                            selected
-                              ? `border ${hasModerationWarning ? 'border-[color:var(--status-warning-fg)]' : 'border-[color:rgba(208,188,255,0.55)]'} bg-[color:rgba(208,188,255,0.12)]`
-                              : hasModerationWarning
-                                ? 'border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] hover:bg-[color:var(--hover-surface)]'
-                                : 'token-surface hover:bg-[color:var(--hover-surface)]'
-                          }`}
-                        >
-                          <div
-                            className={`relative aspect-video overflow-hidden rounded-lg ${
-                              isWhiteboard ? 'bg-white' : 'bg-[var(--card-fallback)]'
-                            }`}
-                            style={!isWhiteboard && scene.thumbnailUrl ? {
-                              backgroundImage: `url(${scene.thumbnailUrl})`,
-                              backgroundSize: scene.backgroundFit === 'stretch' ? '100% 100%' : scene.backgroundFit || 'contain',
-                              backgroundRepeat: 'no-repeat',
-                              backgroundPosition: 'center',
-                            } : undefined}
-                          >
-                            {!scene.thumbnailUrl && !isWhiteboard && (
-                              <div className="flex h-full items-center justify-center text-2xl font-bold text-[var(--accent-primary)]">
-                                {index + 1}
-                              </div>
-                            )}
-                            <div className={`absolute inset-x-2 bottom-2 rounded-md px-2 py-1 ${
-                              isWhiteboard ? 'bg-white/90 text-slate-800' : 'bg-black/45 text-white'
-                            }`}>
-                              <p className="line-clamp-2 text-[0.68rem] normal-case leading-snug tracking-normal">
-                                {scene.text}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="mt-2 flex items-start justify-between gap-2">
-                            <span className="min-w-0 text-[0.68rem] font-semibold uppercase tracking-[0.1em] text-[var(--text-primary)]">
-                              {scene.label}
-                            </span>
-                            <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                              {hasModerationNotice && (
-                                <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6rem] font-semibold ${
-                                  hasModerationWarning
-                                    ? 'bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
-                                    : 'bg-[color:var(--status-info-bg)] text-[color:var(--status-info-fg)]'
-                                }`}>
-                                  <AlertTriangle size={10} />
-                                  {hasModerationWarning ? 'Review' : 'Pending'}
-                                </span>
-                              )}
-                              <span className={`rounded-full px-2 py-0.5 text-[0.6rem] font-semibold ${modeTone}`}>
-                                {sceneModeLabel(scene.backgroundMode)}
-                              </span>
-                            </div>
-                          </div>
-                          {hasModerationNotice && (
-                            <p className={`mt-2 text-[0.68rem] font-semibold ${
-                              hasModerationWarning ? 'text-[color:var(--status-warning-fg)]' : 'text-[color:var(--status-info-fg)]'
-                            }`}>
-                              {sceneModerationWarningMessage(scene.moderationWarning)}
-                            </p>
-                          )}
-                          <span className="mt-1 block truncate text-[0.68rem] text-[var(--text-secondary)]">{scene.timing}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-2 text-xs text-[var(--text-secondary)]">
-                    Selected: {selectedScene?.label || 'No scene selected'}
-                  </p>
-                </div>
+
               </section>
             </div>
 
             <aside
               id="studio-compact-inspector-workspace"
-              className={`min-w-0 max-w-full xl:sticky xl:top-4 xl:self-start ${compactWorkspaceVisibility('inspector')}`}
+              className={`min-w-0 max-w-full xl:sticky xl:top-20 xl:self-start ${compactWorkspaceVisibility('inspector')}`}
             >
               <SurfaceCard
                 elevated
                 padding="sm"
-                className="flex min-w-0 max-w-full flex-col gap-3 overflow-hidden xl:min-h-[72vh] xl:max-h-[calc(100vh-9rem)]"
+                className="flex min-w-0 max-w-full flex-col gap-2 xl:max-h-[calc(100dvh-6rem)]"
               >
                 <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
                   <StudioInspectorHeading
-                    projectTitle={selectedLesson ? selectedLesson.title || 'Selected lesson' : 'Local draft'}
-                    sceneLabel={selectedScene?.label || studioCopy.inspectorSceneFallback}
-                    sectionLabel={activeEditorPanelLabel}
-                    attentionCount={inspectorAttentionCount}
+                    sceneLabel={selectedScene ? t('ux2.slideNumber', { number: formatNumber(selectedPageIndex + 1) }) : studioCopy.inspectorSceneFallback}
                   />
-                  <div className="flex min-w-0 flex-wrap justify-start gap-2 xl:justify-end">
+                </div>
+                <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+                    <div className="basis-full">
                     <StudioSaveStatus
                       saving={Boolean(globalEditorActionBusy === 'save' || globalEditorActionBusy === 'rerender' || slideActionBusy)}
-                      hasChanges={selectedLesson ? selectedLessonDirtyScope.hasChanges : Boolean(editorCanvas || sourceFile || coverFile)}
+                      hasChanges={selectedLesson
+                        ? Boolean(transcriptDirty || ttsDirty || lessonNotesDirty)
+                        : Boolean(editorCanvas || sourceFile || coverFile)}
                       lastSavedAt={editorLastSavedAt}
-                      error={globalEditorError}
+                      error={localizeServiceMessage(t, globalEditorError)}
+                      message={localizeServiceMessage(t, globalEditorMessage || (!selectedLesson && editorSavedAtLabel)) || ''}
                     />
+                    </div>
                     {readOnlyReview ? (
                       <span className="rounded-full bg-[color:var(--status-info-bg)] px-3 py-1.5 text-xs font-semibold text-[color:var(--status-info-fg)]">
-                        Read only
+                        {t('ux2.readOnly')}
                       </span>
                     ) : selectedLesson ? (
                       <StudioToolbarGroup label="Project save actions">
                         <Button
                           size="sm"
-                          variant={selectedLessonDirtyScope.canSaveChanges ? 'primary' : 'secondary'}
+                          variant={selectedLessonDirtyScope.hasChanges && !selectedLessonDirtyScope.canSaveRerender ? 'primary' : 'secondary'}
                           onClick={() => handleGlobalEditorSave({ triggerRerender: false })}
-                          disabled={Boolean(globalEditorActionBusy)}
+                          disabled={Boolean(globalEditorActionBusy) || draftConflict}
                           title={selectedLessonDirtyScope.canSaveChanges
                             ? (selectedLessonDirtyScope.hasChanges
-                              ? 'Save draft changes without rerendering the video.'
-                              : 'Refresh the selected lesson state.')
+                              ? t('ux2.saveWithoutRender')
+                              : t('ux2.refreshLessonHint'))
                             : selectedLessonDirtyScope.saveDisabledReason}
                         >
                           <Save size={14} />
                           <span>
                             {globalEditorActionBusy === 'save'
-                              ? 'Saving...'
-                              : 'Save changes'}
+                              ? studioCopy.saving
+                              : selectedLessonDirtyScope.hasChanges
+                                ? studioCopy.creatorSaveChanges
+                                : t('studio.refreshLesson')}
                           </span>
                         </Button>
                         <Button
@@ -7777,14 +7738,15 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                           onClick={() => handleGlobalEditorSave({ triggerRerender: true })}
                           disabled={
                             Boolean(globalEditorActionBusy)
+                            || draftConflict
                             || !selectedLessonDirtyScope.canSaveRerender
                           }
                           title={selectedLessonDirtyScope.canSaveRerender
-                            ? 'Save changes and queue a video rerender.'
-                            : selectedLessonDirtyScope.rerenderDisabledReason}
+                            ? t('ux2.queueRerender')
+                            : localizeServiceMessage(t, selectedLessonDirtyScope.rerenderDisabledReason)}
                         >
                           <RefreshCcw size={14} />
-                          <span>{globalEditorActionBusy === 'rerender' ? 'Saving...' : 'Save & Rerender'}</span>
+                          <span>{globalEditorActionBusy === 'rerender' ? studioCopy.saving : t('studio.saveAndRerender')}</span>
                         </Button>
                       </StudioToolbarGroup>
                     ) : (
@@ -7800,13 +7762,24 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                       </StudioToolbarGroup>
                     )}
                     {!readOnlyReview && selectedLesson && (
-                      <StudioToolbarGroup label="Editor options">
-                        <details className="relative">
-                          <summary className="focus-ring motion-interactive flex min-h-9 cursor-pointer list-none items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-high)] px-3 text-xs font-semibold text-[var(--text-secondary)]">
-                            <StudioMoreActionsLabel />
-                            <ChevronDown size={13} className="motion-disclosure" />
+                      <div className="ms-auto shrink-0">
+                        <details
+                          className="relative"
+                          onBlur={(event) => {
+                            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                            event.preventDefault();
+                            event.currentTarget.open = false;
+                            event.currentTarget.querySelector('summary')?.focus();
+                          }}
+                        >
+                          <summary className="focus-ring motion-interactive flex min-h-9 cursor-pointer list-none items-center gap-1 rounded-control border border-[var(--border-subtle)] bg-[var(--surface-container)] px-2 text-[var(--text-secondary)]">
+                            <span className="sr-only"><StudioMoreActionsLabel /></span>
+                            <MoreHorizontal size={18} aria-hidden="true" />
                           </summary>
-                          <div className="motion-popover-in absolute end-0 z-30 mt-2 w-64 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 shadow-xl">
+                          <div className="motion-popover-in absolute end-0 z-30 mt-2 w-[min(15rem,calc(100vw-3rem))] space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 shadow-xl">
                             {avatarFeatureEnabled && (
                               <label className="flex min-h-10 items-center gap-2 rounded-lg px-2 text-xs font-semibold text-[var(--text-secondary)]">
                                 <input
@@ -7830,46 +7803,38 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                               onClick={handleDiscardChanges}
                               disabled={Boolean(globalEditorActionBusy) || !selectedLessonDirtyScope.canDiscardChanges}
                               title={selectedLessonDirtyScope.canDiscardChanges
-                                ? 'Discard local and draft editor changes.'
+                                ? t('ux2.discardHint')
                                 : selectedLessonDirtyScope.discardDisabledReason}
                               className="w-full justify-start"
                             >
                               <Trash2 size={14} />
-                              <span>{globalEditorActionBusy === 'discard' ? 'Discarding...' : 'Discard changes'}</span>
+                              <span>{globalEditorActionBusy === 'discard' ? t('ux2.discarding') : t('ux2.discard')}</span>
                             </Button>
                           </div>
                         </details>
-                      </StudioToolbarGroup>
+                      </div>
                     )}
-                  </div>
                 </div>
 
-                {selectedLesson && selectedLessonHasDraft && (
-                  <p className="motion-studio-status shrink-0 rounded-xl bg-[color:var(--status-warning-bg)] px-3 py-2 text-xs font-semibold text-[color:var(--status-warning-fg)]">
+                {selectedLesson && selectedLessonHasDraft && !editorModerationNotices.length && selectedDraftRenderRequired && (
+                  <p className="shrink-0 text-xs text-[var(--text-secondary)]">
                     {selectedDraftStatusMessage}
                   </p>
                 )}
 
-                {(globalEditorMessage || globalEditorError || selectedLessonDirtyScope.moderationMessage || (!selectedLesson && editorSavedAtLabel)) && (
-                  <p className={`motion-studio-status shrink-0 rounded-xl px-3 py-2 text-xs font-semibold ${
-                    globalEditorError
-                      ? 'bg-[color:var(--feedback-danger-bg)] text-[color:var(--feedback-danger-fg)]'
-                      : selectedLessonDirtyScope.moderationMessage
-                        ? 'bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
-                      : 'bg-[color:var(--status-success-bg)] text-[color:var(--status-success-fg)]'
-                  }`}>
-                    {globalEditorError || selectedLessonDirtyScope.moderationMessage || globalEditorMessage || editorSavedAtLabel}
-                  </p>
+                {draftConflict && (
+                  <div className="rounded-xl bg-[color:var(--status-warning-bg)] px-3 py-2 text-xs text-[color:var(--status-warning-fg)]">
+                    <p role="alert">{t('studio.draftConflict')}</p>
+                    <Button size="sm" variant="secondary" onClick={() => window.location.reload()}>
+                      {t('studio.draftConflictReload')}
+                    </Button>
+                  </div>
                 )}
-
-                <PredictedRerenderImpactPanel prediction={partialRenderPreview} error={partialRenderPreviewError} />
-
-                <RenderAnalysisPanel analysis={selectedLesson?.latest_render_analysis} />
 
                 <div
                   role="tablist"
                   aria-label={studioCopy.inspectorTabsLabel}
-                  className="rail-scroll relative z-10 -mx-1 flex max-w-full shrink-0 gap-1 overflow-x-auto border-y border-[var(--border-subtle)] bg-[var(--surface-container-lowest)] px-1 py-1.5"
+                  className="grid min-w-0 shrink-0 grid-cols-2 gap-1 rounded-control bg-[var(--surface-container-low)] p-1 min-[380px]:grid-cols-3"
                 >
                   {visibleEditorPanels.map((panel) => {
                     const selected = activeEditorPanel === panel;
@@ -7877,6 +7842,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                     const panelId = `studio-inspector-panel-${panel}`;
                     const hasModerationWarning = (
                       (panel === 'transcript' && Object.keys(moderationPageWarnings).length > 0)
+                      || (panel === 'moderation' && editorModerationNotices.length > 0)
                       || (panel === 'slides' && (
                         moderationWarningIsFlagged(moderationAssetWarnings.cover)
                         || Object.values(moderationBackgroundWarnings).some(moderationWarningIsFlagged)
@@ -7891,25 +7857,43 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                         role="tab"
                         aria-selected={selected}
                         aria-controls={panelId}
+                        tabIndex={selected ? 0 : -1}
                         onClick={() => setActiveEditorPanel(panel)}
-                        aria-current={selected ? 'page' : undefined}
-                        className={`focus-ring motion-studio-selection inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium xl:min-h-0 ${
+                        onKeyDown={(event) => {
+                          const last = visibleEditorPanels.length - 1;
+                          const index = visibleEditorPanels.indexOf(panel);
+                          const next = {
+                            ArrowLeft: (index + (isRtl ? 1 : last)) % (last + 1),
+                            ArrowRight: (index + (isRtl ? last : 1)) % (last + 1),
+                            Home: 0,
+                            End: last,
+                          }[event.key];
+                          if (next === undefined) return;
+                          event.preventDefault();
+                          const nextPanel = visibleEditorPanels[next];
+                          setActiveEditorPanel(nextPanel);
+                          document.getElementById(`studio-inspector-tab-${nextPanel}`)?.focus();
+                        }}
+                        className={`focus-ring motion-studio-selection inline-flex min-h-10 min-w-0 items-center justify-center gap-1 rounded-control px-1 py-1.5 text-center text-xs font-semibold [overflow-wrap:anywhere] ${
                           selected
-                            ? `border border-[var(--outline-variant)] bg-[var(--surface-container-highest)] shadow-token-xs ${hasModerationWarning ? 'text-[color:var(--status-warning-fg)] ring-1 ring-inset ring-[color:var(--status-warning-fg)]' : 'text-[var(--accent-primary)]'}`
+                            ? `border border-[var(--border-subtle)] bg-[var(--surface-container)] shadow-token-xs ${hasModerationWarning ? 'text-[color:var(--status-warning-fg)] ring-1 ring-inset ring-[color:var(--status-warning-fg)]' : 'text-[var(--accent-primary)]'}`
                             : hasModerationWarning
                               ? 'border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)] hover:text-[color:var(--status-warning-fg)]'
-                              : 'token-surface text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--hover-surface)] hover:text-[var(--text-primary)]'
                         }`}
                       >
-                        {editorPanelIcon(panel)}
+                        {hasModerationWarning ? (
+                          <AlertTriangle size={13} className="shrink-0" aria-hidden="true" />
+                        ) : (
+                          <span className="hidden shrink-0 sm:inline-flex" aria-hidden="true">{editorPanelIcon(panel)}</span>
+                        )}
                         <span>{editorPanelLabel(panel)}</span>
-                        {hasModerationWarning && <AlertTriangle size={13} />}
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="rail-scroll min-w-0 max-w-full overflow-x-hidden px-1 xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
+                <div ref={inspectorScrollRef} className="rail-scroll min-w-0 max-w-full overflow-x-hidden px-1 xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
                   <div
                     id="studio-inspector-panel-transcript"
                     role="tabpanel"
@@ -7928,9 +7912,12 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                           selectedPageIndex={selectedPageIndex}
                           moderationPageWarnings={moderationPageWarnings}
                           showLocalActions={false}
+                          scrollContainerRef={inspectorScrollRef}
                           readOnly={readOnlyReview}
                           onSelectPage={handleSelectTranscriptPage}
                           onPagesUpdated={handleTranscriptPagesUpdated}
+                          getDraftRevision={getDraftRevision}
+                          onDraftConflict={showDraftConflict}
                           onProjectRefresh={() => selectedLesson && refreshSelectedLessonState(selectedLesson.id, { showLoading: false, bypassCache: true })}
                           onModerationUpdated={applyProjectModerationPayload}
                           onDraftStatusChange={handleDraftStatusChange}
@@ -7945,10 +7932,10 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                             value={editorCanvas}
                             onChange={(event) => setEditorCanvas(event.target.value)}
                             placeholder="Draft narration, section summaries, and production notes..."
-                            className="focus-ring mt-1 min-h-[420px] w-full resize-y rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 text-base leading-7 text-[var(--text-primary)]"
+                            className="focus-ring mt-1 min-h-52 w-full resize-y rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 text-base leading-7 text-[var(--text-primary)]"
                           />
                           <span className="mt-1 block text-xs text-[var(--text-secondary)]">
-                            Local drafts are not persisted to the backend until you create a lesson draft from a source file.
+                          {t('ux2.localDraftScope')}
                           </span>
                         </label>
                       )}
@@ -7961,27 +7948,44 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                     aria-labelledby="studio-inspector-tab-slides"
                     className={activeEditorPanel === 'slides' ? 'motion-studio-panel space-y-3' : 'hidden'}
                   >
-                      <div>
-                        <p className="title-lg text-[var(--text-primary)]">Slides</p>
-                        <p className="text-xs text-[var(--text-secondary)]">Adjust the selected slide background and lesson cover. Select slides from the timeline below the preview.</p>
-                      </div>
+                      {selectedLesson && selectedScene?.page && !readOnlyReview && (
+                        <section data-testid="studio-ai-design" aria-labelledby="studio-ai-design-heading" className="feature-wash space-y-2.5 rounded-control border border-[var(--border-subtle)] p-3">
+                          <h3 id="studio-ai-design-heading" className="flex items-center gap-2 text-sm font-bold">
+                            <Sparkles size={17} className="shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+                            {t('ux5.designerTitle')}
+                          </h3>
+                          {selectedScene.page.designer_available ? (
+                            <Button size="sm" variant="secondary" className="w-full" onClick={() => setAppearanceSceneKey(`${selectedLesson.id}:${selectedScene.key}`)}>
+                              Compare Designer with Original
+                            </Button>
+                          ) : (
+                            <>
+                              <p id="studio-ai-design-status" className="text-xs leading-relaxed text-[var(--text-secondary)]">{t('ux5.designerUnavailable')}</p>
+                              <Button size="sm" variant="secondary" disabled aria-describedby="studio-ai-design-status" className="w-full">
+                                <Sparkles size={15} aria-hidden="true" />
+                                {t('ux5.generateWithAi')}
+                              </Button>
+                            </>
+                          )}
+                        </section>
+                      )}
                       {!selectedLesson && (
                         <StudioEmptyState kind="project" />
                       )}
-                      {selectedLesson && !hasSelectedLessonCover && !selectedSceneBackgroundUrl && (
-                        <StudioEmptyState kind="assets" />
-                      )}
-                      {selectedLesson && !projectAvatarEnabled(selectedLesson) && (
-                        <StudioEmptyState kind="avatar" />
-                      )}
-                      {selectedLesson && selectedScene?.page && !selectedSceneFullText.trim() && (
-                        <StudioEmptyState kind="narration" />
+                      {selectedLesson && (moderationAssetWarnings.cover || coverVisualNeedsRecheck) && (
+                        <p className="flex items-start gap-2 rounded-control bg-[var(--status-warning-bg)] px-3 py-2 text-xs font-semibold text-[var(--status-warning-fg)]">
+                          <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+                          <bdi dir="auto">{moderationAssetWarnings.cover
+                            ? (coverModerationWarningPending
+                              ? t('ux2.scanPending')
+                              : localizeServiceMessage(t, visualScanUnavailableMessage(moderationAssetWarnings.cover)) || t('ux2.coverBlocked'))
+                            : textValue(selectedVisualMarker?.message) || t('ux2.visualRecheck')}</bdi>
+                        </p>
                       )}
                       {selectedLesson && (
                         <StudioInspectorSection
                           icon={<ImagePlus size={15} />}
                           title={studioCopy.inspectorLessonCover}
-                          description={studioCopy.inspectorLessonCoverDescription}
                           status={(
                             <>
                               {hasDraftCover && (
@@ -8006,38 +8010,9 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                         }`}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              {hasDraftCover && !moderationAssetWarnings.cover && (
-                                <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                                  Draft cover saved. Public cover is unchanged until Save changes succeeds.
-                                </p>
-                              )}
-                              {draftCoverRemoved && !moderationAssetWarnings.cover && (
-                                <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                                  Draft cover removal saved. Public cover is unchanged until Save changes succeeds.
-                                </p>
-                              )}
-                              {moderationAssetWarnings.cover && (
-                                <p className={`mt-2 inline-flex items-start gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold ${
-                                  coverModerationWarningPending
-                                    ? 'bg-[color:var(--status-info-bg)] text-[color:var(--status-info-fg)]'
-                                    : 'bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
-                                }`}>
-                                  <AlertTriangle size={12} />
-                                  <span>
-                                    {moderationAssetWarnings.cover?.state === 'pending'
-                                      ? 'Visual scan pending'
-                                      : visualScanUnavailableMessage(moderationAssetWarnings.cover)
-                                        || 'This cover image was blocked by visual moderation. Replace it before publishing.'}
-                                  </span>
-                                </p>
-                              )}
-                              {!hasDraftCover && !moderationAssetWarnings.cover && coverVisualNeedsRecheck && (
-                                <p className="mt-1 text-xs font-semibold text-[color:var(--status-info-fg)]">
-                                  {textValue(selectedVisualMarker?.message) || 'Cover changed - visual recheck needed.'}
-                                </p>
-                              )}
-                            </div>
+                            {(hasDraftCover || draftCoverRemoved) && !moderationAssetWarnings.cover && (
+                              <p className="text-xs text-[var(--text-secondary)]">{t('ux2.coverDraftHint')}</p>
+                            )}
                             <div className="flex gap-2">
                               {selectedLesson.cover_url && (
                                 <div className="space-y-1 text-end">
@@ -8094,361 +8069,355 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                       )}
 
                       {selectedScene?.page && (
-                        <StudioInspectorSection
-                          icon={<LayoutPanelTop size={15} />}
-                          title={studioCopy.inspectorSceneBackground}
-                          summary={selectedScene?.label || studioCopy.inspectorSceneFallback}
-                          description={studioCopy.inspectorSceneBackgroundDescription}
-                          status={selectedScene?.draftBackgroundDirty ? (
-                            <span className="inline-flex rounded-md border border-[var(--border-subtle)] px-2 py-0.5 text-[0.68rem] font-semibold text-[var(--text-secondary)]">
-                              {studioCopy.inspectorDraftBackground}
-                            </span>
-                          ) : null}
-                          defaultOpen
-                          className={`${
-                          selectedSceneBackgroundWarningFlagged
-                            ? 'border border-[color:var(--status-warning-fg)] bg-[color:var(--status-warning-bg)]'
-                            : selectedSceneBackgroundWarningPending
-                              ? 'border border-[color:var(--status-info-fg)] bg-[color:var(--status-info-bg)]'
-                            : 'token-surface'
-                        }`}
-                        >
-                          <div>
-                            <dl
-                              aria-label={studioCopy.inspectorSceneSummary}
-                              className="grid gap-2 rounded-lg bg-[var(--surface-container-low)] p-3 text-xs sm:grid-cols-3"
-                            >
+                        <>
+                          <Button
+                            data-testid="open-studio-appearance"
+                            variant="secondary"
+                            className="w-full justify-between"
+                            onClick={() => setAppearanceSceneKey(`${selectedLesson?.id}:${selectedScene.key}`)}
+                          >
+                            <span>{t('studio.slideAppearance')}</span>
+                            <span className="ms-auto text-xs font-normal text-[var(--text-secondary)]" aria-hidden="true">{sceneModeLabel(selectedSceneMode, t)}</span>
+                            <PanelRightOpen size={16} className="shrink-0 rtl:scale-x-[-1]" aria-hidden="true" />
+                          </Button>
+                          <Dialog
+                            open={appearanceSceneKey === `${selectedLesson?.id}:${selectedScene.key}` && activeEditorPanel === 'slides' && !createModalOpen}
+                            onClose={() => setAppearanceSceneKey(null)}
+                            closeOnBackdrop={false}
+                            closeDisabled={Boolean(sceneActionBusy)}
+                            size="md"
+                            placement="drawer"
+                          >
+                            <Dialog.Header>
                               <div className="min-w-0">
-                                <dt className="font-semibold text-[var(--text-secondary)]">{studioCopy.inspectorModeLabel}</dt>
-                                <dd className="mt-0.5 truncate text-[var(--text-primary)]">{sceneModeLabel(selectedSceneMode)}</dd>
+                                <Dialog.Title>{t('studio.slideAppearance')}</Dialog.Title>
+                                <p dir="auto" className="mt-1 text-sm text-[var(--text-secondary)]">{selectedScene.title || selectedScene.label}</p>
                               </div>
-                              <div className="min-w-0">
-                                <dt className="font-semibold text-[var(--text-secondary)]">{studioCopy.inspectorBackgroundFitLabel}</dt>
-                                <dd className="mt-0.5 truncate text-[var(--text-primary)]">{selectedSceneFit}</dd>
-                              </div>
-                              <div className="min-w-0">
-                                <dt className="font-semibold text-[var(--text-secondary)]">{studioCopy.inspectorTimingLabel}</dt>
-                                <dd className="mt-0.5 truncate text-[var(--text-primary)]">{selectedScene?.timing || studioCopy.inspectorNoTiming}</dd>
-                              </div>
-                            </dl>
-                            {selectedSceneBackgroundWarning && (
-                              <p className={`mt-2 inline-flex items-start gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold ${
-                                selectedSceneBackgroundWarningPending
-                                  ? 'bg-[color:var(--status-info-bg)] text-[color:var(--status-info-fg)]'
-                                  : 'bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
-                              }`}>
-                                <AlertTriangle size={12} />
-                                <span>
-                                  {selectedSceneBackgroundWarning?.state === 'pending'
-                                    ? 'Visual scan pending'
-                                    : visualScanUnavailableMessage(selectedSceneBackgroundWarning)
-                                      || 'This scene background was blocked by visual moderation. Replace it before publishing.'}
-                                </span>
-                              </p>
-                            )}
-                          </div>
-
-                          <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                            Mode
-                            <select
-                              value={selectedSceneMode}
-                              onChange={handleSceneModeChange}
-                              disabled={readOnlyReview || Boolean(sceneActionBusy)}
-                              className="focus-ring mt-1 h-10 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
-                            >
-                              <option value="original" disabled={!selectedSceneOriginalAvailable}>Original</option>
-                              <option value="source_background" disabled={!selectedSceneSourceBackgroundAvailable}>Source Background</option>
-                              <option value="whiteboard">Whiteboard</option>
-                              <option value="custom" disabled={!selectedSceneHasCustomBackground}>Custom background</option>
-                            </select>
-                          </label>
-                          {!selectedSceneSourceBackgroundAvailable && (
-                            <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
-                              {selectedSceneSourceBackgroundMessage}
-                            </p>
-                          )}
-                          {!selectedSceneHasCustomBackground && (
-                            <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
-                              Upload/select a custom background first.
-                            </p>
-                          )}
-                          {!selectedSceneOriginalAvailable && (
-                            <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
-                              Original mode is not available for this source.
-                            </p>
-                          )}
-                          {selectedSceneMode === 'source_background' && selectedSceneSourceBackgroundAvailable && (
-                            <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
-                              Source Background keeps slide design but replaces source text with editable text.
-                            </p>
-                          )}
-                          {selectedSceneHasRenderDependencyWarning && (
-                            <p className="rounded-xl bg-[color:var(--status-warning-bg)] px-3 py-2 text-xs font-medium text-[color:var(--status-warning-fg)]">
-                              High-fidelity slide rendering requires LibreOffice/Poppler. Current output may use fallback reconstruction.
-                            </p>
-                          )}
-
-                          {selectedSceneHasCustomBackground && (
-                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--surface-container-high)] p-3">
-                              <div className="flex min-w-0 items-center gap-3">
-                                <AuthenticatedMediaThumbnail
-                                  src={selectedSceneCustomBackgroundUrl}
-                                  alt="Custom scene background"
-                                  className="h-16 w-24 rounded-lg object-cover"
-                                  fallbackLabel="Custom background unavailable"
+                              <Dialog.Close
+                                onClose={() => setAppearanceSceneKey(null)}
+                                disabled={Boolean(sceneActionBusy)}
+                                closeLabel={t('common.close')}
+                              />
+                            </Dialog.Header>
+                            <Dialog.Body className="space-y-3 overscroll-contain py-4">
+                              {!readOnlyReview && selectedScene.page?.id > 0 && appearanceSceneKey === `${selectedLesson.id}:${selectedScene.key}` && (
+                                <DesignerComparison
+                                  key={`${selectedLesson.id}:${selectedScene.page.id}`}
+                                  projectId={selectedLesson.id}
+                                  pageId={selectedScene.page.id}
+                                  revision={draftRevision}
+                                  onSaved={handleDesignerSaved}
                                 />
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-[var(--text-primary)]">Custom background</p>
-                                  <p className="text-xs text-[var(--text-secondary)]">
-                                    {selectedSceneMode === 'custom' ? 'Selected for this slide.' : 'Available for this slide.'}
-                                  </p>
-                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="title-lg text-[var(--text-primary)]">{studioCopy.inspectorSceneBackground}</h3>
+                                {selectedScene.draftBackgroundDirty && <Badge>{studioCopy.inspectorDraftBackground}</Badge>}
                               </div>
-                              {!readOnlyReview && (
+                              {selectedSceneBackgroundWarning && (
+                                  <p className={`mt-2 inline-flex items-start gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold ${
+                                    selectedSceneBackgroundWarningPending
+                                      ? 'bg-[color:var(--status-info-bg)] text-[color:var(--status-info-fg)]'
+                                      : 'bg-[color:var(--status-warning-bg)] text-[color:var(--status-warning-fg)]'
+                                  }`}>
+                                    <AlertTriangle size={12} />
+                                    <span>
+                                      {selectedSceneBackgroundWarning?.state === 'pending'
+                                        ? t('ux2.scanPending')
+                                        : localizeServiceMessage(t, visualScanUnavailableMessage(selectedSceneBackgroundWarning))
+                                          || t('ux2.visualBlocked')}
+                                    </span>
+                                  </p>
+                                )}
+
+                              <div className="grid grid-cols-2 gap-3">
+                              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                {t('ux2.mode')}
+                                <select
+                                  value={selectedSceneMode}
+                                  onChange={handleSceneModeChange}
+                                  disabled={readOnlyReview || Boolean(sceneActionBusy)}
+                                  className="focus-ring mt-1 h-11 w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
+                                >
+                                  <option value="original" disabled={!selectedSceneOriginalAvailable}>{t('ux2.original')}</option>
+                                  <option value="source_background" disabled={!selectedSceneSourceBackgroundAvailable}>{t('ux2.source_background')}</option>
+                                  <option value="whiteboard">{t('ux2.whiteboard')}</option>
+                                  <option value="custom" disabled={!selectedSceneHasCustomBackground}>{t('ux2.custom')}</option>
+                                </select>
+                              </label>
+                              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                {t('ux2.fit')}
+                                <select
+                                  value={selectedSceneFit}
+                                  onChange={(event) => handleScenePatch({ background_fit: event.target.value }, t('ux2.backgroundSaved'))}
+                                  disabled={readOnlyReview || Boolean(sceneActionBusy)}
+                                  className="focus-ring mt-1 h-11 w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
+                                >
+                                  <option value="contain">{t('ux2.contain')}</option>
+                                  <option value="cover">{t('ux2.cover')}</option>
+                                  <option value="stretch">{t('ux2.stretch')}</option>
+                                </select>
+                              </label>
+
+                              </div>
+                              {selectedSceneHasRenderDependencyWarning && (
+                                <StudioDetailDisclosure label={t('ux2.previewFidelity')} className="bg-[var(--status-info-bg)]">
+                                  <p className="text-xs text-[var(--status-info-fg)]">{t('ux2.fidelity')}</p>
+                                </StudioDetailDisclosure>
+                              )}
+
+                              {selectedSceneHasCustomBackground && (
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--surface-container-high)] p-3">
+                                  <div className="flex min-w-0 items-center gap-3">
+                                    <AuthenticatedMediaThumbnail
+                                      src={selectedSceneCustomBackgroundUrl}
+                                      alt={t('ux2.custom')}
+                                      className="h-16 w-24 rounded-lg object-cover"
+                                      fallbackLabel={t('ux2.customUnavailable')}
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold text-[var(--text-primary)]">{t('ux2.custom')}</p>
+                                      <p className="text-xs text-[var(--text-secondary)]">
+                                        {selectedSceneMode === 'custom' ? t('ux2.customSelected') : t('ux2.customAvailable')}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {!readOnlyReview && (
+                                    <Button
+                                      size="sm"
+                                      variant="secondary"
+                                      onClick={handleSceneBackgroundRemove}
+                                      disabled={Boolean(sceneActionBusy)}
+                                    >
+                                      <X size={14} />
+                                      <span>{t('ux2.remove')}</span>
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
+
+
+                              <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                {t('ux2.textSize')}
+                                <input
+                                  type="range"
+                                  min={SCENE_TEXT_SCALE_MIN}
+                                  max={SCENE_TEXT_SCALE_MAX}
+                                  step="0.05"
+                                  value={selectedSceneTextScale}
+                                  onChange={(event) => handleScenePatch({ text_scale: Number(event.target.value) }, t('ux2.sizeSaved'))}
+                                  disabled={readOnlyReview || Boolean(sceneActionBusy)}
+                                  className="mt-2 h-6 w-full accent-[var(--accent-primary)]"
+                                />
+                                <span className="mt-1 block text-[0.68rem]">{selectedSceneTextScale.toFixed(2)}x</span>
+                              </label>
+
+                              <details className="group rounded-control border border-[var(--border-subtle)]">
+                                <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-control px-3 py-2 text-sm font-semibold">
+                                  {t('ux2.avatar')}
+                                  <ChevronDown size={16} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+                                </summary>
+                                <div className="space-y-3 border-t border-[var(--border-subtle)] p-3">
+                                <div className="grid gap-3 md:grid-cols-2">
+                                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                    {t('ux2.avatarPosition')}
+                                    <select
+                                      value={avatarLayoutOverrideValue(selectedSceneAvatarLayoutOverride, 'position')}
+                                      onChange={(event) => handleAvatarLayoutChange('position', event.target.value)}
+                                      disabled={readOnlyReview || Boolean(sceneActionBusy)}
+                                      className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
+                                    >
+                                      {AVATAR_LAYOUT_POSITION_OPTIONS.map((value) => (
+                                        <option key={value || 'inherit'} value={value}>{value ? t('ux2.' + value) : t('ux2.inherit')}</option>
+                                      ))}
+                                    </select>
+                                    <span className="mt-1 block text-[0.68rem]">
+                                      {t('ux2.effective', { value: avatarLayoutLabel('position', selectedSceneEffectiveAvatarLayout.position, t), source: avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.position, t) })}
+                                    </span>
+                                  </label>
+
+                                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                    {t('ux2.avatarSize')}
+                                    <select
+                                      value={avatarLayoutOverrideValue(selectedSceneAvatarLayoutOverride, 'size')}
+                                      onChange={(event) => handleAvatarLayoutChange('size', event.target.value)}
+                                      disabled={readOnlyReview || Boolean(sceneActionBusy)}
+                                      className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
+                                    >
+                                      {AVATAR_LAYOUT_SIZE_OPTIONS.map((value) => (
+                                        <option key={value || 'inherit'} value={value}>{value ? t('ux2.' + value) : t('ux2.inherit')}</option>
+                                      ))}
+                                    </select>
+                                    <span className="mt-1 block text-[0.68rem]">
+                                      {t('ux2.effective', { value: avatarLayoutLabel('size', selectedSceneEffectiveAvatarLayout.size, t), source: avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.size, t) })}
+                                    </span>
+                                  </label>
+
+                                  <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                    {t('ux2.avatarVisibility')}
+                                    <select
+                                      value={avatarLayoutOverrideValue(selectedSceneAvatarLayoutOverride, 'visible')}
+                                      onChange={(event) => handleAvatarLayoutChange('visible', event.target.value)}
+                                      disabled={readOnlyReview || Boolean(sceneActionBusy)}
+                                      className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
+                                    >
+                                      {AVATAR_LAYOUT_VISIBILITY_OPTIONS.map((value) => (
+                                        <option key={value || 'inherit'} value={value}>{value ? t('ux2.' + value) : t('ux2.inherit')}</option>
+                                      ))}
+                                    </select>
+                                    <span className="mt-1 block text-[0.68rem]">
+                                      {t('ux2.effective', { value: avatarLayoutLabel('visible', selectedSceneEffectiveAvatarLayout.visible, t), source: avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.visible, t) })}
+                                    </span>
+                                  </label>
+                                </div>
+                                <p className="text-[0.68rem] text-[var(--text-secondary)]">
+                                  {t('ux2.avatarNote')}
+                                </p>
+                              </div>
+
+                              </details>
+                              <details className="group rounded-control border border-[var(--border-subtle)]">
+                                <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-control px-3 py-2 text-sm font-semibold">
+                                  {t('ux2.highlight')}
+                                  <ChevronDown size={16} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+                                </summary>
+                                <div className="space-y-3 border-t border-[var(--border-subtle)] p-3">
+                                <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedSceneHighlightEnabled}
+                                    onChange={(event) => handleScenePatch({ highlight_enabled: event.target.checked }, t('ux2.highlightSaved'))}
+                                    disabled={readOnlyReview || Boolean(sceneActionBusy) || highlightPreviewBusy}
+                                  />
+                                  <span>{t('ux2.enableHighlight')}</span>
+                                </label>
+                                <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                  {t('ux2.style')}
+                                  <select
+                                    value={selectedSceneHighlightStyle}
+                                    onChange={(event) => handleScenePatch({ highlight_style: event.target.value }, t('ux2.styleSaved'))}
+                                    disabled={readOnlyReview || Boolean(sceneActionBusy) || highlightPreviewBusy}
+                                    className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
+                                  >
+                                    <option value="none">{t('ux2.none')}</option>
+                                    <option value="box">{t('ux2.box')}</option>
+                                    <option value="bold">{t('ux2.bold')}</option>
+                                  </select>
+                                </label>
                                 <Button
                                   size="sm"
                                   variant="secondary"
-                                  onClick={handleSceneBackgroundRemove}
-                                  disabled={Boolean(sceneActionBusy)}
+                                  onClick={handleHighlightPreview}
+                                  disabled={readOnlyReview || Boolean(sceneActionBusy) || highlightPreviewBusy}
                                 >
-                                  <X size={14} />
-                                  <span>Remove</span>
+                                  <Sparkles size={14} />
+                                  <span>{highlightPreviewBusy ? t('ux2.generating') : t('ux2.previewHighlight')}</span>
                                 </Button>
-                              )}
-                            </div>
-                          )}
-
-                          <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                            Background fit
-                            <select
-                              value={selectedSceneFit}
-                              onChange={(event) => handleScenePatch({ background_fit: event.target.value }, 'Background fit updated.')}
-                              disabled={readOnlyReview || Boolean(sceneActionBusy)}
-                              className="focus-ring mt-1 h-10 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
-                            >
-                              <option value="contain">Contain</option>
-                              <option value="cover">Cover</option>
-                              <option value="stretch">Stretch</option>
-                            </select>
-                          </label>
-
-                          <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                            Text size
-                            <input
-                              type="range"
-                              min={SCENE_TEXT_SCALE_MIN}
-                              max={SCENE_TEXT_SCALE_MAX}
-                              step="0.05"
-                              value={selectedSceneTextScale}
-                              onChange={(event) => handleScenePatch({ text_scale: Number(event.target.value) }, 'Text size updated.')}
-                              disabled={readOnlyReview || Boolean(sceneActionBusy)}
-                              className="mt-2 w-full"
-                            />
-                            <span className="mt-1 block text-[0.68rem]">{selectedSceneTextScale.toFixed(2)}x</span>
-                          </label>
-
-                          <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <p className="text-xs font-semibold text-[var(--text-secondary)]">Avatar layout</p>
-                              <span className="text-[0.68rem] font-medium text-[var(--text-secondary)]">
-                                {avatarLayoutLabel('position', selectedSceneEffectiveAvatarLayout.position)}
-                                {' / '}
-                                {avatarLayoutLabel('size', selectedSceneEffectiveAvatarLayout.size)}
-                                {' / '}
-                                {avatarLayoutLabel('visible', selectedSceneEffectiveAvatarLayout.visible)}
-                              </span>
-                            </div>
-                            <div className="grid gap-3 sm:grid-cols-3">
-                              <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                                Avatar position
-                                <select
-                                  value={avatarLayoutOverrideValue(selectedSceneAvatarLayoutOverride, 'position')}
-                                  onChange={(event) => handleAvatarLayoutChange('position', event.target.value)}
-                                  disabled={readOnlyReview || Boolean(sceneActionBusy)}
-                                  className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
-                                >
-                                  {AVATAR_LAYOUT_POSITION_OPTIONS.map((option) => (
-                                    <option key={option.value || 'inherit'} value={option.value}>{option.label}</option>
-                                  ))}
-                                </select>
-                                <span className="mt-1 block text-[0.68rem]">
-                                  Effective: {avatarLayoutLabel('position', selectedSceneEffectiveAvatarLayout.position)}
-                                  {' from '}
-                                  {avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.position)}
-                                </span>
-                              </label>
-
-                              <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                                Avatar size
-                                <select
-                                  value={avatarLayoutOverrideValue(selectedSceneAvatarLayoutOverride, 'size')}
-                                  onChange={(event) => handleAvatarLayoutChange('size', event.target.value)}
-                                  disabled={readOnlyReview || Boolean(sceneActionBusy)}
-                                  className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
-                                >
-                                  {AVATAR_LAYOUT_SIZE_OPTIONS.map((option) => (
-                                    <option key={option.value || 'inherit'} value={option.value}>{option.label}</option>
-                                  ))}
-                                </select>
-                                <span className="mt-1 block text-[0.68rem]">
-                                  Effective: {avatarLayoutLabel('size', selectedSceneEffectiveAvatarLayout.size)}
-                                  {' from '}
-                                  {avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.size)}
-                                </span>
-                              </label>
-
-                              <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                                Avatar visibility
-                                <select
-                                  value={avatarLayoutOverrideValue(selectedSceneAvatarLayoutOverride, 'visible')}
-                                  onChange={(event) => handleAvatarLayoutChange('visible', event.target.value)}
-                                  disabled={readOnlyReview || Boolean(sceneActionBusy)}
-                                  className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
-                                >
-                                  {AVATAR_LAYOUT_VISIBILITY_OPTIONS.map((option) => (
-                                    <option key={option.value || 'inherit'} value={option.value}>{option.label}</option>
-                                  ))}
-                                </select>
-                                <span className="mt-1 block text-[0.68rem]">
-                                  Effective: {avatarLayoutLabel('visible', selectedSceneEffectiveAvatarLayout.visible)}
-                                  {' from '}
-                                  {avatarLayoutSourceLabel(selectedSceneEffectiveAvatarLayout.sources?.visible)}
-                                </span>
-                              </label>
-                            </div>
-                            <p className="text-[0.68rem] text-[var(--text-secondary)]">
-                              Layout settings do not enable avatar rendering.
-                            </p>
-                          </div>
-
-                          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
-                            <p className="text-xs font-semibold text-[var(--text-secondary)]">Highlight preview</p>
-                            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                              <input
-                                type="checkbox"
-                                checked={selectedSceneHighlightEnabled}
-                                onChange={(event) => handleScenePatch({ highlight_enabled: event.target.checked }, 'Highlight setting updated.')}
-                                disabled={readOnlyReview || Boolean(sceneActionBusy) || highlightPreviewBusy}
-                              />
-                              <span>Enable highlight</span>
-                            </label>
-                            <div className="space-y-1">
-                              <p className="text-[0.68rem] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
-                                Quick style
-                              </p>
-                              <div className="flex flex-wrap gap-2">
-                                {[
-                                  { value: 'none', label: 'None' },
-                                  { value: 'box', label: 'Box' },
-                                  { value: 'bold', label: 'Bold' },
-                                ].map((option) => {
-                                  const active = selectedSceneHighlightStyle === option.value;
-                                  return (
-                                    <button
-                                      key={option.value}
-                                      type="button"
-                                      onClick={() => handleScenePatch({ highlight_style: option.value }, 'Highlight style updated.')}
-                                      disabled={readOnlyReview || Boolean(sceneActionBusy) || highlightPreviewBusy}
-                                      className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-                                        active
-                                          ? 'border-[var(--border-strong)] bg-[var(--surface-container-high)] text-[var(--text-primary)]'
-                                          : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
-                                      }`}
-                                    >
-                                      {option.label}
-                                    </button>
-                                  );
-                                })}
+                                {highlightPreviewImageUrl && (
+                                  <img
+                                    src={highlightPreviewImageUrl}
+                                    alt={t('ux2.previewHighlight')}
+                                    className="h-24 w-full rounded-lg object-cover"
+                                  />
+                                )}
+                                {highlightPreviewMessage && (
+                                  <p className="text-xs text-[var(--text-secondary)]">{highlightPreviewMessage}</p>
+                                )}
                               </div>
-                            </div>
-                            <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                              Style
-                              <select
-                                value={selectedSceneHighlightStyle}
-                                onChange={(event) => handleScenePatch({ highlight_style: event.target.value }, 'Highlight style updated.')}
-                                disabled={readOnlyReview || Boolean(sceneActionBusy) || highlightPreviewBusy}
-                                className="focus-ring mt-1 h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)]"
-                              >
-                                <option value="none">None</option>
-                                <option value="box">Box</option>
-                                <option value="bold">Bold</option>
-                              </select>
-                            </label>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={handleHighlightPreview}
-                              disabled={readOnlyReview || Boolean(sceneActionBusy) || highlightPreviewBusy}
-                            >
-                              <Sparkles size={14} />
-                              <span>{highlightPreviewBusy ? 'Generating preview...' : 'Preview Highlight'}</span>
-                            </Button>
-                            {highlightPreviewImageUrl && (
-                              <img
-                                src={highlightPreviewImageUrl}
-                                alt="Highlight preview"
-                                className="h-24 w-full rounded-lg object-cover"
-                              />
-                            )}
-                            {highlightPreviewMessage && (
-                              <p className="text-xs text-[var(--text-secondary)]">{highlightPreviewMessage}</p>
-                            )}
-                          </div>
 
-                          {!readOnlyReview && (
-                            <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                              Upload custom background for this slide
-                              <input
-                                type="file"
-                                accept="image/*"
-                                onChange={(event) => {
-                                  const file = event.target.files?.[0] || null;
-                                  event.target.value = '';
-                                  if (file) handleSceneBackgroundUpload(file);
-                                }}
-                                disabled={Boolean(sceneActionBusy)}
-                                className="focus-ring mt-1 block w-full cursor-pointer rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--text-primary)]"
-                              />
-                            </label>
-                          )}
+                              </details>
+                              <details className="group rounded-control border border-[var(--border-subtle)]">
+                                <summary className="focus-ring flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-control px-3 py-2 text-sm font-semibold">
+                                  {t('ux2.backgroundTools')}
+                                  <ChevronDown size={16} className="shrink-0 group-open:rotate-180" aria-hidden="true" />
+                                </summary>
+                                <div className="space-y-3 border-t border-[var(--border-subtle)] p-3">
+                              {!selectedSceneSourceBackgroundAvailable && (
+                                <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
+                                  {selectedSceneSourceBackgroundMessage}
+                                </p>
+                              )}
+                              {!selectedSceneHasCustomBackground && (
+                                <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
+                                  {t('ux2.customMissing')}
+                                </p>
+                              )}
+                              {!selectedSceneOriginalAvailable && (
+                                <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
+                                  {t('ux2.originalMissing')}
+                                </p>
+                              )}
+                              {selectedSceneMode === 'source_background' && selectedSceneSourceBackgroundAvailable && (
+                                <p className="rounded-xl bg-[color:var(--status-info-bg)] px-3 py-2 text-xs text-[color:var(--status-info-fg)]">
+                                  {t('ux2.sourceHint')}
+                                </p>
+                              )}
+                              {!readOnlyReview && (
+                                <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                                  {t('ux2.uploadBg')}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(event) => {
+                                      const file = event.target.files?.[0] || null;
+                                      event.target.value = '';
+                                      if (file) handleSceneBackgroundUpload(file);
+                                    }}
+                                    disabled={Boolean(sceneActionBusy)}
+                                    className="focus-ring mt-1 block w-full cursor-pointer rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-2 text-sm text-[var(--text-primary)]"
+                                  />
+                                </label>
+                              )}
 
-                          {!readOnlyReview && (
-                          <div className="flex flex-wrap gap-2">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => handleScenePatch({ background_mode: 'original' }, 'Reset to original background.')}
-                              disabled={Boolean(sceneActionBusy) || !selectedScene.hasOriginalBackground}
-                            >
-                              <RefreshCcw size={14} />
-                              <span>Reset to original</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={handleApplyBackgroundToAll}
-                              disabled={Boolean(sceneActionBusy)
-                                || (selectedSceneMode === 'original' && !selectedSceneOriginalAvailable)
-                                || (selectedSceneMode === 'source_background' && !selectedSceneSourceBackgroundAvailable)
-                                || (selectedSceneMode === 'custom' && !selectedSceneHasCustomBackground)}
-                            >
-                              <ImagePlus size={14} />
-                              <span>Apply to all</span>
-                            </Button>
-                          </div>
-                          )}
+                              {!readOnlyReview && (
+                              <div className="flex flex-wrap gap-2">
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => handleScenePatch({ background_mode: 'original' }, t('ux2.resetSaved'))}
+                                  disabled={Boolean(sceneActionBusy) || !selectedScene.hasOriginalBackground}
+                                >
+                                  <RefreshCcw size={14} />
+                                  <span>{t('ux2.resetBg')}</span>
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={handleApplyBackgroundToAll}
+                                  disabled={Boolean(sceneActionBusy)
+                                    || (selectedSceneMode === 'original' && !selectedSceneOriginalAvailable)
+                                    || (selectedSceneMode === 'source_background' && !selectedSceneSourceBackgroundAvailable)
+                                    || (selectedSceneMode === 'custom' && !selectedSceneHasCustomBackground)}
+                                >
+                                  <ImagePlus size={14} />
+                                  <span>{t('ux2.applyAll')}</span>
+                                </Button>
+                              </div>
+                              )}
 
-                          {sceneActionMessage && (
-                            <p className="rounded-xl bg-[color:var(--feedback-success-bg)] px-3 py-2 text-xs text-[color:var(--feedback-success-fg)]">
-                              {sceneActionMessage}
-                            </p>
-                          )}
-                          {sceneActionError && (
-                            <p className="rounded-xl bg-[color:var(--feedback-danger-bg)] px-3 py-2 text-xs text-[color:var(--feedback-danger-fg)]">
-                              {sceneActionError}
-                            </p>
-                          )}
-                        </StudioInspectorSection>
+                                </div>
+                              </details>
+                            </Dialog.Body>
+                            <Dialog.Footer className="flex items-center justify-between gap-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                              <div className="min-w-0 text-xs text-[var(--text-secondary)]">
+                                {draftConflict ? (
+                                  <div role="alert" className="text-[var(--status-warning-fg)]">
+                                    <p>{t('studio.draftConflict')}</p>
+                                    <Button size="sm" variant="secondary" onClick={() => window.location.reload()}>
+                                      {t('studio.draftConflictReload')}
+                                    </Button>
+                                  </div>
+                                ) : sceneActionError ? (
+                                  <p role="alert" className="text-[var(--feedback-danger-fg)]">{localizeServiceMessage(t, sceneActionError)}</p>
+                                ) : (
+                                  <p role="status">{sceneActionBusy ? studioCopy.saving : localizeServiceMessage(t, sceneActionMessage) || (!readOnlyReview && t('ux2.autoSave'))}</p>
+                                )}
+                              </div>
+                              <Button size="sm" className="shrink-0" disabled={Boolean(sceneActionBusy)} onClick={() => setAppearanceSceneKey(null)}>
+                                {t('ux2.done')}
+                              </Button>
+                            </Dialog.Footer>
+                          </Dialog>
+                        </>
                       )}
                       {selectedLesson && !selectedScene?.page && (
                         <StudioEmptyState kind="slide" />
@@ -8461,6 +8430,18 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                     aria-labelledby="studio-inspector-tab-moderation"
                     className={activeEditorPanel === 'moderation' ? 'motion-studio-panel' : 'hidden'}
                   >
+                    {((visualRenderMessage && !visualBlockMessage) || visualPublicationMessage || visualRender?.can_request_review) && (
+                      <div className="mb-3 space-y-2 rounded-xl token-surface p-3">
+                        {visualRenderMessage && !visualBlockMessage && <p role="status">{visualRenderMessage}</p>}
+                        {visualPublicationMessage && <p>{visualPublicationMessage}</p>}
+                        {visualRender?.can_request_review && !readOnlyReview && (
+                          <Button size="sm" variant="secondary" onClick={handleRequestVisualReview}
+                            disabled={Boolean(moderationActionBusy || transcriptDirty || ttsDirty || draftConflict)}>
+                            {t('studio.requestVisualReview')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                     {selectedLesson ? (
                       <ModerationPanel
                         project={selectedLesson}
@@ -8481,10 +8462,11 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                         onSubmitReview={() => handleRequestAdminReview(selectedLesson)}
                         onSelectFinding={handleSelectModerationFinding}
                         visualModerationEnabled={visualModerationEnabled}
+                        workflowNotice={publicationBlockMessage}
                       />
                     ) : (
                       <div className="rounded-2xl token-surface p-4">
-                        <p className="title-lg text-[var(--text-primary)]">Moderation</p>
+                        <p className="title-lg text-[var(--text-primary)]">{t('ux2.moderation')}</p>
                         <p className="mt-2 text-sm text-[var(--text-secondary)]">
                           Create or select a lesson draft before running moderation.
                         </p>
@@ -8535,10 +8517,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                     aria-labelledby="studio-inspector-tab-notes"
                     className={activeEditorPanel === 'notes' ? 'motion-studio-panel space-y-3' : 'hidden'}
                   >
-                      <div>
-                        <p className="title-lg text-[var(--text-primary)]">Notes</p>
-                        <p className="text-xs text-[var(--text-secondary)]">Local publisher notes for this browser only; backend note persistence is not implemented yet.</p>
-                      </div>
+                      <p className="text-xs text-[var(--text-secondary)]">{t('ux2.localNotesScope')}</p>
                       {lessonNotesLocalDraft && (
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[color:var(--status-warning-bg)] px-3 py-2 text-xs font-semibold text-[color:var(--status-warning-fg)]">
                           <span>Unsaved local draft found. Restore or discard?</span>
@@ -8550,6 +8529,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                       )}
                       <textarea
                         value={lessonNotes}
+                        aria-label={studioCopy.inspectorNotesPanel}
                         onChange={(event) => {
                           if (lessonNotesLocalDraft) setLessonNotesLocalDraft(null);
                           setLessonNotes(event.target.value);
@@ -8557,11 +8537,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                         placeholder="Track publishing notes, quality checks, and post-production comments..."
                         className="focus-ring min-h-[340px] w-full resize-y rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-4 text-base leading-7 text-[var(--text-primary)]"
                       />
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs text-[var(--text-secondary)]">
-                          {lessonNotesSavedAt || 'Not saved yet'} - global Save persists notes for this browser.
-                        </p>
-                      </div>
+                      {lessonNotesSavedAt && <p className="text-xs text-[var(--text-secondary)]">{studioCopy.lastSaved} · {lessonNotesSavedAt}</p>}
                   </div>
 
                   <div
@@ -8580,13 +8556,33 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                       onProjectUpdated={handleProjectUpdated}
                       onRerender={handleRerenderProject}
                       onDirtyChange={setTtsDirty}
+                      getDraftRevision={getDraftRevision}
                     />
                   </div>
+                  {(partialRenderPreview || partialRenderPreviewError || selectedLesson?.latest_render_analysis || renderFailureDetail) && (
+                    <StudioDetailDisclosure label={t('studio.renderDiagnostics')} className="mt-3">
+                      {renderFailureDetail && <p dir="auto" className="text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]">{renderFailureDetail}</p>}
+                      <PredictedRerenderImpactPanel prediction={partialRenderPreview} error={partialRenderPreviewError} />
+                      <RenderAnalysisPanel analysis={selectedLesson?.latest_render_analysis} />
+                    </StudioDetailDisclosure>
+                  )}
                 </div>
               </SurfaceCard>
             </aside>
           </section>
 
+          <StudioDetailDisclosure label={studioCopy.guidanceTitle} className="bg-[var(--surface-container)]">
+            <StudioSmartGuidance
+              copy={studioCopy}
+              status={studioGuidanceStatus}
+              title={studioCopy.guidanceTitle}
+              summary={studioGuidanceSummary}
+              readiness={studioGuidanceReadiness}
+              blockers={studioGuidanceBlockers}
+              nextAction={studioGuidanceNextAction}
+              compact
+            />
+          </StudioDetailDisclosure>
         </>
       )}
 

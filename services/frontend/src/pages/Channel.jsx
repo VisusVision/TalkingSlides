@@ -632,16 +632,16 @@ export default function Channel({ user, searchQuery, onLoginRequest, onUserRefre
   }
 
   return (
-    <div className="space-y-5">
-      <SurfaceCard className="overflow-hidden p-0">
+    <div className="mx-auto min-w-0 max-w-6xl space-y-4">
+      <SurfaceCard padding="none" className="overflow-hidden">
         <div
-          className={`bg-[var(--surface-container-high)] bg-cover bg-center px-5 py-5 sm:px-6 ${hasBanner ? 'relative text-white' : ''}`}
+          className={`bg-[var(--surface-container)] bg-cover bg-center p-4 sm:p-6 ${hasBanner ? 'relative text-white' : ''}`}
           style={hasBanner ? {
             backgroundImage: `linear-gradient(90deg, rgba(0,0,0,0.72), rgba(0,0,0,0.36)), url(${profile.banner_url})`,
           } : undefined}
         >
           <div className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
-            <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-end">
+            <div className="flex min-w-0 items-start gap-3 sm:items-center sm:gap-4">
               <ChannelAvatar imageUrl={logoUrl} name={displayName} initials={profileInitials} />
               <div className="min-w-0 space-y-3">
                 <div>
@@ -756,7 +756,7 @@ export default function Channel({ user, searchQuery, onLoginRequest, onUserRefre
                 <div className="relative">
                   <Link
                     to={`/watch?lesson=${featuredLesson.id}`}
-                    className="focus-ring group relative flex min-h-[18rem] overflow-hidden rounded-2xl bg-[var(--surface-container-high)] p-5 text-white sm:p-6 lg:min-h-[22rem]"
+                    className="focus-ring group relative flex min-h-52 overflow-hidden rounded-card bg-[var(--surface-container-high)] p-4 text-white sm:p-6 lg:min-h-64"
                     style={lessonBackground(featuredLesson)}
                   >
                     <div className="absolute inset-0 bg-black/35 transition group-hover:bg-black/20" />

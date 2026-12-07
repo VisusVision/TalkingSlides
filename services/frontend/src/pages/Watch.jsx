@@ -1,5 +1,6 @@
+import { localizeServiceMessage } from '../i18n/ux2';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, Copy, Focus, Heart, MessageSquare, Send, Share2, ShieldCheck, Sparkles, UserPlus } from 'lucide-react';
+import { Check, ChevronDown, Compass, Copy, Focus, Heart, MessageSquare, Send, Share2, ShieldCheck, Sparkles, UserPlus } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   addComment,
@@ -27,8 +28,11 @@ import RelatedLessonsRow from '../components/player/RelatedLessonsRow';
 import LessonActionButton from '../components/moderation/LessonActionButton';
 import Button from '../components/ui/Button';
 import SurfaceCard from '../components/ui/SurfaceCard';
+import EmptyState from '../components/ui/EmptyState';
+import { PageContainer, PageHeader } from '../components/ui/PageLayout';
 import { usePageLoading } from '../components/ui/PageLoading';
-import { formatDuration, normalizeLesson } from '../lib/content';
+import { useI18n } from '../i18n/I18nProvider';
+import { normalizeLesson } from '../lib/content';
 import { buildChapters, buildTranscriptLines, resolveTranscriptSeekTarget } from '../lib/watch';
 import { featureEnabled, useCapabilities } from '../lib/capabilities';
 import usePlaybackHeartbeat from '../hooks/usePlaybackHeartbeat';
@@ -39,6 +43,7 @@ const AVATAR_ENHANCEMENT_POLL_INTERVAL_MS = 15000;
 const PLAYLIST_COLLAPSED_KEY = 'visus-watch-playlist-collapsed';
 const PUBLISHER_CONTEXT_COLLAPSED_KEY_PREFIX = 'visus-watch-publisher-context-collapsed';
 const AUTOPLAY_COUNTDOWN_SECONDS = 5;
+const FOCUS_MODE_SOURCE_LABEL = 'Focus Mode';
 const HlsPlayer = lazy(() => import('../components/player/HlsPlayer'));
 
 function normalizeCatalogList(payload) {
@@ -219,7 +224,8 @@ function contextRowsFromPayload(context, currentLessonId) {
     return `${PUBLISHER_CONTEXT_COLLAPSED_KEY_PREFIX}:${currentLessonId || 'none'}`;
   }
 
-  export function WatchContextPanel({ context, currentLessonId, onOpenLesson }) {
+export function WatchContextPanel({ context, currentLessonId, onOpenLesson }) {
+    const { t, formatDuration } = useI18n();
     const isPlaylistMode = context?.mode === 'playlist';
     const collapsedStorageKey = isPlaylistMode ? PLAYLIST_COLLAPSED_KEY : publisherContextCollapsedKey(currentLessonId);
     const [contextCollapsed, setContextCollapsed] = useState(() => {
@@ -248,12 +254,12 @@ function contextRowsFromPayload(context, currentLessonId) {
 
     if (!rows.length) return null;
 
-    const title = isPlaylistMode ? 'More from this playlist' : 'More from this publisher';
+    const title = isPlaylistMode ? t('watch.moreFromPlaylist') : t('watch.moreFromPublisher');
     const subtitle = isPlaylistMode ? context?.playlist?.title || '' : rows[0]?.lesson?.teacherName || '';
     const nextLesson = nextLessonFromContext(context, currentLessonId);
     const collapsedSummary = isPlaylistMode
-      ? `Next: ${nextLesson?.title || 'End of playlist'}`
-      : `${Math.max(0, rows.length - 1)} more lesson${rows.length - 1 === 1 ? '' : 's'}`;
+      ? t('watch.next', { title: nextLesson?.title || t('watch.endOfPlaylist') })
+      : t('watch.moreLessons', { count: Math.max(0, rows.length - 1), plural: rows.length - 1 === 1 ? '' : 's' });
 
     if (contextCollapsed) {
       return (
@@ -261,7 +267,7 @@ function contextRowsFromPayload(context, currentLessonId) {
           <button
             type="button"
             onClick={() => setContextCollapsed(false)}
-            className="focus-ring flex w-full items-center justify-between gap-3 rounded-xl text-left"
+            className="focus-ring flex w-full items-center justify-between gap-3 rounded-xl text-start"
             aria-expanded="false"
           >
             <span className="min-w-0">
@@ -274,7 +280,7 @@ function contextRowsFromPayload(context, currentLessonId) {
               ) : null}
             </span>
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-container-highest)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-              Show
+              {t('watch.show')}
               <ChevronDown size={14} />
             </span>
           </button>
@@ -297,7 +303,7 @@ function contextRowsFromPayload(context, currentLessonId) {
             className="focus-ring inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-container-highest)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[color:var(--hover-surface-strong)]"
             aria-expanded="true"
           >
-            Hide
+            {t('watch.hide')}
             <ChevronDown size={14} className="rotate-180" />
           </button>
         </div>
@@ -311,7 +317,7 @@ function contextRowsFromPayload(context, currentLessonId) {
                 disabled={isCurrent}
                 onClick={() => onOpenLesson(contextLesson.id)}
                 className={[
-                  'focus-ring flex w-full items-center gap-3 rounded-xl border p-2 text-left transition',
+                  'focus-ring flex w-full items-center gap-3 rounded-xl border p-2 text-start transition',
                   isCurrent
                     ? 'border-[color:var(--accent-primary)] bg-[color:color-mix(in_srgb,var(--accent-primary),transparent_86%)]'
                     : 'border-[var(--border-subtle)] bg-[var(--surface-container-high)] hover:bg-[color:var(--hover-surface-strong)]',
@@ -329,11 +335,11 @@ function contextRowsFromPayload(context, currentLessonId) {
                   </span>
                 )}
                 <span className="min-w-0 flex-1">
-                  <span className="line-clamp-2 text-sm font-semibold leading-snug text-[var(--text-primary)]">
+                  <span dir="auto" className="ugc-text line-clamp-2 text-sm font-semibold leading-snug text-[var(--text-primary)]">
                     {contextLesson.title}
                   </span>
                   <span className="mt-1 block truncate text-xs text-[var(--text-secondary)]">
-                    {isCurrent ? 'Now playing' : `${contextLesson.categoryName || 'Lesson'} - ${formatDuration(contextLesson.durationMinutes || 8)}`}
+                    {isCurrent ? t('watch.nowPlaying') : `${contextLesson.categoryName || t('watch.lesson')} - ${formatDuration(contextLesson.durationMinutes || 8)}`}
                   </span>
                 </span>
               </button>
@@ -356,6 +362,7 @@ function WatchStudyPanel({
   saveActionLabel,
   saveHint,
 }) {
+  const { t } = useI18n();
   const avatar = avatarOverlayDataForLesson(lesson);
 
   return (
@@ -374,26 +381,27 @@ function WatchStudyPanel({
           />
         ) : (
           <div className="flex min-h-[8rem] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-container-high)] px-3 text-center text-xs text-[var(--text-secondary)]">
-            {avatar.processing ? (avatar.message || 'Avatar is being prepared.') : 'Avatar is not available for this lesson.'}
+            {avatar.processing ? (avatar.message || t('watch.avatarPreparing')) : t('watch.avatarUnavailable')}
           </div>
         )}
       </div>
       )}
 
       <label className="block text-xs font-medium text-[var(--text-secondary)]">
-        Notes
+        {t('watch.notes')}
         <textarea
           data-testid="study-mode-notes"
           value={notes}
           onChange={(event) => onNotesChange(event.target.value)}
-          placeholder="Capture ideas, definitions, and questions while watching..."
-          className="focus-ring mt-1 min-h-[260px] w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 text-sm leading-relaxed text-[var(--text-primary)]"
+          placeholder={t('watch.notesPlaceholder')}
+          dir="auto"
+          className="focus-ring mt-1 min-h-[160px] w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--outline)]"
         />
       </label>
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs text-[var(--text-secondary)]">
-          {savedAtLabel || 'Auto-saved locally'}{unsaved ? ' - unsaved changes' : ''}
+          {savedAtLabel || t('watch.autoSavedLocally')}{unsaved ? ` - ${t('watch.unsavedChanges')}` : ''}
         </p>
         <Button size="sm" onClick={onSave}>
           {saveActionLabel}
@@ -410,6 +418,7 @@ function WatchStudyPanel({
 }
 
 function PublisherIdentity({ publisherId, publisherName, publisherAvatarUrl, publisherInitials, followerCount }) {
+  const { t } = useI18n();
   const initial = String(publisherInitials || publisherName || 'V').trim().slice(0, 2).toUpperCase() || 'V';
   const avatar = publisherAvatarUrl ? (
     <img
@@ -427,9 +436,9 @@ function PublisherIdentity({ publisherId, publisherName, publisherAvatarUrl, pub
     <>
       {avatar}
       <span className="min-w-0">
-        <span className="block truncate font-semibold text-[var(--text-primary)]">{publisherName}</span>
+        <bdi className="block break-words font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]">{publisherName}</bdi>
         {followerCount > 0 ? (
-          <span className="block text-xs text-[var(--text-secondary)]">{compactCount(followerCount, 'follower')}</span>
+          <span className="block text-xs text-[var(--text-secondary)]">{t('watch.followerCount', { count: followerCount, plural: followerCount === 1 ? '' : 's' })}</span>
         ) : null}
       </span>
     </>
@@ -442,7 +451,7 @@ function PublisherIdentity({ publisherId, publisherName, publisherAvatarUrl, pub
   return (
     <Link
       to={`/channel/${publisherId}`}
-      className="focus-ring motion-watch-control inline-flex min-w-0 max-w-full items-center gap-2 rounded-full bg-[var(--surface-container-high)] py-1 pl-1 pr-3 text-sm hover:bg-[color:var(--hover-surface-strong)]"
+      className="focus-ring motion-watch-control inline-flex min-w-0 max-w-full items-center gap-2 min-h-11 rounded-control py-1 pe-2 text-sm hover:bg-[var(--hover-surface)]"
     >
       {content}
     </Link>
@@ -453,6 +462,7 @@ function PublisherIdentity({ publisherId, publisherName, publisherAvatarUrl, pub
 
 export default function Watch({ searchQuery, user, onLoginRequest }) {
   const navigate = useNavigate();
+  const { t, formatNumber } = useI18n();
   const { capabilities } = useCapabilities();
   const avatarFeatureEnabled = featureEnabled(capabilities, 'avatar');
   const videoRef = useRef(null);
@@ -478,10 +488,10 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
   const [focusMode, setFocusMode] = useState(false);
   const [notesCollapsed, setNotesCollapsed] = useState(false);
   const [transcriptCollapsed, setTranscriptCollapsed] = useState(false);
-  const [chaptersCollapsed, setChaptersCollapsed] = useState(false);
+  const [chaptersDisclosure, setChaptersDisclosure] = useState(null);
   const [notes, setNotes] = useState('');
   const [savedNotes, setSavedNotes] = useState('');
-  const [savedAtLabel, setSavedAtLabel] = useState('Auto-saved locally');
+  const [savedAtLabel, setSavedAtLabel] = useState('');
   const [saveHint, setSaveHint] = useState('');
   const [comments, setComments] = useState([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -682,14 +692,14 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     setSavedNotes(persisted || '');
 
     if (draft !== null && draft !== persisted) {
-      setSavedAtLabel('Loaded local draft');
-      setSaveHint('Unsaved note draft restored from this browser cache.');
+      setSavedAtLabel(t('watch.loadedLocalDraft'));
+      setSaveHint(t('watch.restoredDraft'));
       return;
     }
 
-    setSavedAtLabel(persisted ? 'Loaded saved note' : 'Drafting locally');
+    setSavedAtLabel(persisted ? t('watch.loadedSavedNote') : t('watch.draftingLocally'));
     setSaveHint('');
-  }, [activeLessonId]);
+  }, [activeLessonId, t]);
 
   useEffect(() => {
     const draftKey = draftNoteKey(activeLessonId);
@@ -718,8 +728,8 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
   const saveNotes = () => {
     if (!user) {
       window.localStorage.setItem(draftNoteKey(activeLessonId), notes);
-      setSavedAtLabel('Draft kept locally');
-      setSaveHint('Sign in to save this note to your account session.');
+      setSavedAtLabel(t('watch.draftKeptLocally'));
+      setSaveHint(t('watch.signInSaveHint'));
 
       if (typeof onLoginRequest === 'function') {
         onLoginRequest(activeLessonId ? `/watch?lesson=${activeLessonId}` : '/watch');
@@ -731,7 +741,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     window.localStorage.removeItem(draftNoteKey(activeLessonId));
     setSavedNotes(notes);
     setSaveHint('');
-    setSavedAtLabel(`Saved at ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`);
+    setSavedAtLabel(t('watch.savedAt', { time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
   };
 
   const visibleLessons = useMemo(
@@ -761,6 +771,11 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     () => buildTranscriptLines(transcriptPayload, lesson),
     [transcriptPayload, lesson],
   );
+  const chaptersRepeatTranscriptJumps = chapters.length === transcriptLines.length
+    && chapters.every((chapter, index) => chapter.startSeconds === transcriptLines[index].startSeconds);
+  const chaptersCollapsed = chaptersDisclosure?.lessonId === activeLessonId
+    ? chaptersDisclosure.collapsed
+    : !transcriptCollapsed && chaptersRepeatTranscriptJumps;
   const readySubtitleCodes = useMemo(() => {
     const codes = new Set();
     for (const track of subtitleTracks || []) {
@@ -845,6 +860,8 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     };
   }, [lesson, playerMode]);
   const playableMode = playerMode.mode === PLAYER_MODES.PUBLIC_MP4 || playerMode.mode === PLAYER_MODES.SECURE_HLS;
+  const protectionMode = lesson?.protection_mode || lesson?.playback_status?.protection_mode || lesson?.protection?.mode;
+  const showSecureStream = playableMode && ['secure_stream', 'secure_hls', 'secure', 'drm_protected'].includes(protectionMode);
   const playbackSourceKey = useMemo(
     () => [
       activeLessonId || '',
@@ -969,7 +986,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
   const canShareLesson = Boolean(user && (isOwnPublisher || user.is_staff || user.is_superuser));
   const visibleComments = commentsExpanded ? comments : comments.slice(0, COMMENT_PREVIEW_LIMIT);
   const hiddenCommentCount = Math.max(0, comments.length - COMMENT_PREVIEW_LIMIT);
-  const progressLabel = userProgressPct > 0 ? `${Math.round(userProgressPct)}%` : '';
+  const hasWatchProgress = userProgressPct > 0;
   const shareExpiresLabel = formatShareExpiry(shareLink?.expires_at);
 
   useEffect(() => {
@@ -984,37 +1001,27 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     setPlaybackActive(false);
   }, [playbackSourceKey]);
 
+  const applyResume = useCallback((video) => {
+    if (!video || !resumeRequested || !user?.id || !activeLessonId || loadingLesson) return;
+    if (userProgressPct <= 0 || userProgressPct >= 95) return;
+    const key = `${activeLessonId}:${user.id}`;
+    const duration = Number(video.duration);
+    if (!Number.isFinite(duration) || duration <= 0 || resumeAppliedKeyRef.current === key) return;
+
+    video.currentTime = Math.max(0, Math.min(duration - 1, duration * userProgressPct / 100));
+    setPlaybackTime(video.currentTime);
+    progressSavedAtRef.current = userProgressPct;
+    resumeAppliedKeyRef.current = key;
+  }, [activeLessonId, loadingLesson, resumeRequested, user?.id, userProgressPct]);
+
   useEffect(() => {
-    const canResumePlayback = playerMode.mode === PLAYER_MODES.PUBLIC_MP4 || playerMode.mode === PLAYER_MODES.SECURE_HLS;
-    if (!resumeRequested || !user || !activeLessonId || loadingLesson || !canResumePlayback) return undefined;
-    if (userProgressPct <= 0 || userProgressPct >= 95) return undefined;
+    resumeAppliedKeyRef.current = '';
+  }, [activeLessonId, resumeRequested, user?.id]);
 
-    const resumeKey = `${activeLessonId}:${userProgressPct}`;
-    if (resumeAppliedKeyRef.current === resumeKey) return undefined;
-
-    const video = videoRef.current;
-    if (!video) return undefined;
-
-    const applyResume = () => {
-      const duration = Number(video.duration || 0);
-      if (!Number.isFinite(duration) || duration <= 0 || resumeAppliedKeyRef.current === resumeKey) return;
-      const nextTime = duration * (userProgressPct / 100);
-      video.currentTime = Math.max(0, Math.min(duration - 1, nextTime));
-      setPlaybackTime(video.currentTime);
-      progressSavedAtRef.current = userProgressPct;
-      resumeAppliedKeyRef.current = resumeKey;
-    };
-
-    if (Number.isFinite(Number(video.duration)) && Number(video.duration) > 0) {
-      applyResume();
-      return undefined;
-    }
-
-    video.addEventListener('loadedmetadata', applyResume, { once: true });
-    return () => {
-      video.removeEventListener('loadedmetadata', applyResume);
-    };
-  }, [activeLessonId, loadingLesson, playerMode.mode, resumeRequested, user, userProgressPct]);
+  useEffect(() => {
+    const playable = playerMode.mode === PLAYER_MODES.PUBLIC_MP4 || playerMode.mode === PLAYER_MODES.SECURE_HLS;
+    if (playable) applyResume(videoRef.current);
+  }, [applyResume, playerMode.mode]);
 
   useEffect(() => {
     if (pendingSubtitleRequest) return;
@@ -1146,7 +1153,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
   const handleToggleLike = async () => {
     if (!activeLessonId || likeBusy) return;
     if (!user) {
-      setLikeError('Sign in to like this lesson.');
+      setLikeError(t('watch.signInToLike'));
       if (typeof onLoginRequest === 'function') {
         onLoginRequest(loginRedirectPath);
       }
@@ -1163,7 +1170,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
         like_count: Number(payload?.like_count ?? current.like_count ?? 0),
       } : current);
     } catch (err) {
-      setLikeError(err.message || 'Could not update like.');
+      setLikeError(err.message || t('watch.couldNotUpdateLike'));
     } finally {
       setLikeBusy(false);
     }
@@ -1172,7 +1179,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
   const handleToggleFollow = async () => {
     if (!publisherId || followBusy || isOwnPublisher) return;
     if (!user) {
-      setFollowError('Sign in to follow this publisher.');
+      setFollowError(t('watch.signInToFollow'));
       if (typeof onLoginRequest === 'function') {
         onLoginRequest(loginRedirectPath);
       }
@@ -1182,7 +1189,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     setFollowError('');
     try {
       const payload = await toggleFollowPublisher(publisherId);
-      setLesson((current) => current ? {
+      setLesson((current) => Number(current?.publisher_id || current?.teacher_id || current?.teacherId) === publisherId ? {
         ...current,
         publisher_is_following: Boolean(payload?.is_following),
         is_following_publisher: Boolean(payload?.is_following),
@@ -1190,7 +1197,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
         follower_count: Number(payload?.follower_count ?? current.follower_count ?? 0),
       } : current);
     } catch (err) {
-      setFollowError(err.message || 'Could not update follow.');
+      setFollowError(err.message || t('watch.couldNotUpdateFollow'));
     } finally {
       setFollowBusy(false);
     }
@@ -1205,7 +1212,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
       const payload = await createProjectShareLink(activeLessonId);
       setShareLink(payload);
     } catch (err) {
-      setShareError(err.message || 'Could not create share link.');
+      setShareError(err.message || t('share.couldNotCreate'));
     } finally {
       setShareBusy(false);
     }
@@ -1219,7 +1226,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
       setShareCopied(true);
       window.setTimeout(() => setShareCopied(false), 1800);
     } catch {
-      setShareError('Could not copy link.');
+      setShareError(t('share.couldNotCopy'));
     }
   };
 
@@ -1236,7 +1243,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     event.preventDefault();
     if (!activeLessonId || commentSubmitting) return;
     if (!user) {
-      setCommentError('Sign in to post a comment.');
+      setCommentError(t('watch.signInCommentPlaceholder'));
       if (typeof onLoginRequest === 'function') {
         onLoginRequest(loginRedirectPath);
       }
@@ -1244,7 +1251,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     }
     const trimmed = commentText.trim();
     if (!trimmed) {
-      setCommentError('Comment text is required.');
+      setCommentError(t('watch.commentRequired'));
       return;
     }
     setCommentSubmitting(true);
@@ -1258,7 +1265,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
       } : current);
       setCommentText('');
     } catch (err) {
-      setCommentError(err.message || 'Could not post comment.');
+      setCommentError(err.message || t('watch.couldNotPostComment'));
     } finally {
       setCommentSubmitting(false);
     }
@@ -1280,7 +1287,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
     if (playbackHeartbeat.error) {
       return (
         <UnavailableStage
-          message={playbackHeartbeat.error}
+          message={localizeServiceMessage(t, playbackHeartbeat.error)}
           reason="playback_session_denied"
           mode={PLAYER_MODES.UNAVAILABLE}
         />
@@ -1299,6 +1306,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
           onPlaybackStarted={handlePlaybackStarted}
           onPlaybackStopped={handlePlaybackStopped}
           onPlaybackEnded={handlePlaybackEnded}
+          onMediaReady={applyResume}
           videoRef={videoRef}
           showSubtitleControls={false}
           showLessonDetails={false}
@@ -1316,7 +1324,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
         <Suspense
           fallback={(
             <SurfaceCard elevated className="motion-watch-status p-4 sm:p-5">
-              <p className="body-md" role="status">Loading secure player...</p>
+              <p className="body-md" role="status">{t('watch.loadingSecurePlayer')}</p>
             </SurfaceCard>
           )}
         >
@@ -1330,6 +1338,7 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
             onPlaybackStarted={handlePlaybackStarted}
             onPlaybackStopped={handlePlaybackStopped}
             onPlaybackEnded={handlePlaybackEnded}
+            onMediaReady={applyResume}
             subtitleTracks={subtitleTracks}
             preferredSubtitleLanguage={preferredSubtitleLanguage}
             selectedSubtitleKey={selectedSubtitleKey}
@@ -1354,146 +1363,141 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
   };
 
   return (
-    <div className="motion-page-enter space-y-5">
-      <SurfaceCard className="token-glass flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="label-sm">Watch</p>
-          <h1 className="headline-md mt-1 text-[var(--text-primary)]">Study With Focused Context</h1>
-        </div>
-
-        <Button variant={focusMode ? 'primary' : 'secondary'} onClick={handleFocusModeToggle} disabled={!activeLessonId}>
-          <Focus size={15} />
-          <span>{focusMode ? 'Exit Focus' : 'Focus Mode'}</span>
-        </Button>
-      </SurfaceCard>
+    <PageContainer gap="sm" width="full" motion="enter">
+      {(!activeLessonId || loadingLesson || lessonError) && <PageHeader
+        title={<bdi>{lesson?.title || t('watch.pageEyebrow')}</bdi>}
+        titleSize="headline"
+        className="sm:flex-row sm:items-center"
+      />}
 
       {loadingCatalog && (
         <SurfaceCard elevated className="motion-watch-status">
-          <p className="body-md" role="status">Loading lesson catalog...</p>
+          <p className="body-md" role="status">{t('watch.loadingCatalog')}</p>
         </SurfaceCard>
       )}
 
       {lessonError && (
-        <SurfaceCard elevated className="motion-watch-status">
-          <p className="text-sm text-[color:var(--feedback-danger-fg)]">{lessonError}</p>
-        </SurfaceCard>
+        <EmptyState
+          contained
+          icon={Compass}
+          title={t('ux2.watchUnavailable')}
+          description={localizeServiceMessage(t, lessonError)}
+          action={<Button onClick={() => navigate('/browse')}>{t('dashboard.browseCurriculum')}</Button>}
+        />
       )}
 
       {!loadingCatalog && !activeLessonId && (
-        <SurfaceCard elevated className="space-y-3">
-          <p className="title-lg text-[var(--text-primary)]">No lesson selected</p>
-          <Button onClick={() => navigate('/')}>
-            <span>Go To Dashboard</span>
-          </Button>
-        </SurfaceCard>
+        <EmptyState
+          contained
+          icon={Compass}
+          title={t('watch.noLessonSelected')}
+          action={<Button onClick={() => navigate('/browse')}>{t('dashboard.browseCurriculum')}</Button>}
+        />
       )}
 
       {activeLessonId && !lessonError && (
         <section
           data-testid="watch-learning-layout"
-          className={focusMode ? 'grid gap-5 xl:grid-cols-[minmax(0,4fr)_minmax(16rem,1fr)]' : 'layout-grid-12'}
+          className={`grid min-w-0 items-start gap-4 lg:gap-5 ${focusMode
+            ? 'lg:grid-cols-[minmax(0,1fr)_minmax(15rem,20rem)]'
+            : 'lg:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)]'}`}
         >
-          <div data-testid="watch-video-column" className={focusMode ? 'space-y-5' : 'lg:col-span-8 space-y-5'}>
+          <div data-testid="watch-video-column" className="min-w-0 space-y-3 lg:col-start-1 lg:row-start-1">
             {loadingLesson ? (
               <SurfaceCard elevated className="motion-watch-status">
-                <p className="body-md" role="status">Loading lesson player...</p>
+                <p className="body-md" role="status">{t('watch.loadingPlayer')}</p>
               </SurfaceCard>
             ) : (
               <>
                 {renderPlayerStage()}
 
-                <SurfaceCard className="space-y-3 p-4">
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-                    <div className="min-w-0 space-y-2">
-                      <div>
-                        <h1 className="text-xl font-semibold leading-tight text-[var(--text-primary)]">
-                          {lesson?.title || 'Untitled lesson'}
-                        </h1>
-                        <div className="mt-3">
-                          <PublisherIdentity
-                            publisherId={publisherId}
-                            publisherName={publisherName}
-                            publisherAvatarUrl={publisherAvatarUrl}
-                            publisherInitials={publisherInitials}
-                            followerCount={publisherFollowerCount}
-                          />
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-                        <span className="rounded-full bg-[color:var(--surface-muted)] px-2.5 py-1">{lesson?.category_name || lesson?.categoryName || 'General'}</span>
-                        <span className="rounded-full bg-[color:var(--surface-muted)] px-2.5 py-1">{formatDuration(lesson?.duration_minutes || lesson?.durationMinutes || 8)}</span>
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[color:color-mix(in_srgb,var(--accent-secondary),transparent_82%)] px-2.5 py-1 text-[var(--text-primary)]">
-                          <ShieldCheck size={12} />
-                          Secure stream
-                        </span>
-                        {progressLabel && userProgressPct < 95 && (
-                          <span className="rounded-full bg-[var(--surface-container-highest)] px-2.5 py-1 font-semibold text-[var(--accent-primary)]">
-                            Continue from {progressLabel}
-                          </span>
-                        )}
-                      </div>
-                      {lesson?.description && (
-                        <p className="line-clamp-2 max-w-3xl text-sm text-[var(--text-secondary)]">{lesson.description}</p>
+                <SurfaceCard padding="sm" className="space-y-3" data-watch-lesson-details>
+                  <div className="flex flex-wrap items-start justify-between gap-2.5">
+                    <h1 className="headline-md min-w-0 flex-1 basis-56 [overflow-wrap:anywhere]"><bdi>{lesson?.title || t('watch.pageEyebrow')}</bdi></h1>
+                    <Button size="sm" className="!min-h-11" aria-pressed={focusMode} variant={focusMode ? 'primary' : 'secondary'} onClick={handleFocusModeToggle}>
+                      <Focus size={15} aria-hidden="true" />
+                      {t(focusMode ? 'watch.exitFocus' : 'watch.focusMode')}
+                    </Button>
+                  </div>
+                  {lesson?.description && (
+                    <p dir="auto" className="ugc-text max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere]">{lesson.description}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <PublisherIdentity
+                        publisherId={publisherId}
+                        publisherName={publisherName}
+                        publisherAvatarUrl={publisherAvatarUrl}
+                        publisherInitials={publisherInitials}
+                        followerCount={publisherFollowerCount}
+                      />
+                      {publisherId && !isOwnPublisher && (
+                        <Button
+                          size="sm"
+                          variant={isFollowingPublisher ? 'secondary' : 'primary'}
+                          className="!min-h-11"
+                          aria-pressed={isFollowingPublisher}
+                          aria-busy={followBusy}
+                          onClick={handleToggleFollow}
+                          disabled={followBusy}
+                        >
+                          {isFollowingPublisher ? <Check size={16} aria-hidden="true" /> : <UserPlus size={16} aria-hidden="true" />}
+                          {t(isFollowingPublisher ? 'watch.following' : 'watch.follow')}
+                        </Button>
                       )}
                     </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant={likedByMe ? 'primary' : 'secondary'}
-                        onClick={handleToggleLike}
-                        disabled={likeBusy}
-                      >
-                        <Heart size={14} className={likedByMe ? 'fill-current' : ''} />
-                        <span>{likeBusy ? 'Saving...' : likedByMe ? 'Liked' : 'Like'}</span>
-                        <span className="text-xs opacity-80">{likeCount}</span>
+
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Button size="sm" className="!min-h-11" variant="secondary" onClick={handleToggleLike} aria-pressed={likedByMe} disabled={likeBusy}>
+                        <Heart size={15} className={likedByMe ? 'fill-current text-[var(--accent-primary)]' : ''} aria-hidden="true" />
+                        <span>{t(likedByMe ? 'watch.liked' : 'watch.like')}</span>
+                        <span>{formatNumber(likeCount)}</span>
                       </Button>
                       <Button
                         size="sm"
                         variant="secondary"
-                        type="button"
-                        onClick={() => commentsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                        className="!min-h-11"
+                        onClick={() => {
+                          commentsSectionRef.current?.focus({ preventScroll: true });
+                          commentsSectionRef.current?.scrollIntoView({ block: 'start' });
+                        }}
                       >
-                        <MessageSquare size={14} />
-                        <span>{commentCount}</span>
-                        <span>Comments</span>
+                        <MessageSquare size={15} aria-hidden="true" />
+                        <span>{t('watch.commentsTitle')}</span>
+                        <span>{formatNumber(commentCount)}</span>
                       </Button>
                       {canShareLesson && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          type="button"
-                          onClick={handleCreateShareLink}
-                          disabled={shareBusy}
-                        >
-                          <Share2 size={14} />
-                          <span>{shareBusy ? 'Creating...' : 'Share'}</span>
+                        <Button size="sm" variant="secondary" className="!min-h-11" onClick={handleCreateShareLink} disabled={shareBusy}>
+                          <Share2 size={15} aria-hidden="true" />
+                          {t(shareBusy ? 'share.creating' : 'share.share')}
                         </Button>
                       )}
-                      {publisherId && !isOwnPublisher && (
-                        <Button
-                          size="sm"
-                          variant={isFollowingPublisher ? 'primary' : 'secondary'}
-                          type="button"
-                          onClick={handleToggleFollow}
-                          disabled={followBusy}
-                        >
-                          {isFollowingPublisher ? <Check size={14} /> : <UserPlus size={14} />}
-                          <span>{followBusy ? 'Saving...' : isFollowingPublisher ? 'Following' : 'Follow'}</span>
-                        </Button>
-                      )}
-                      <LessonActionButton
-                        lesson={lesson}
-                        user={user}
-                        onLoginRequest={onLoginRequest}
-                        onCompleted={handleLessonModerationCompleted}
-                      />
+                      <LessonActionButton lesson={lesson} user={user} onLoginRequest={onLoginRequest} onCompleted={handleLessonModerationCompleted} />
                     </div>
                   </div>
+
+                  {(hasWatchProgress || showSecureStream) && (
+                    <div className="flex min-w-0 flex-wrap items-center gap-2.5 border-t border-[var(--border-subtle)] pt-2.5 text-xs">
+                      {hasWatchProgress && (
+                        <div className="flex min-w-0 grow items-center gap-2.5">
+                          <progress value={userProgressPct} max={100} aria-label={t('common.progress')} className="watch-progress h-1.5 min-w-10 flex-1" />
+                          <span className="text-[var(--text-secondary)]">{t('common.percentWatched', { count: formatNumber(Math.round(userProgressPct)) })}</span>
+                        </div>
+                      )}
+                      {showSecureStream && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-info-bg)] px-2.5 py-1 text-[var(--status-info-fg)]">
+                          <ShieldCheck size={13} aria-hidden="true" />
+                          {t('watch.secureStream')}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {likeError && (
                     <p className="text-xs font-medium text-[color:var(--feedback-danger-fg)]">{likeError}</p>
                   )}
                   {followError && (
-                    <p className="text-xs font-medium text-[color:var(--feedback-danger-fg)]">{followError}</p>
+                    <p role="alert" className="text-xs font-medium text-[color:var(--feedback-danger-fg)]">{followError}</p>
                   )}
                   {shareError && (
                     <p className="text-xs font-medium text-[color:var(--feedback-danger-fg)]">{shareError}</p>
@@ -1501,122 +1505,185 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
                   {shareLink?.share_url && (
                     <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-container-high)] p-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[var(--text-primary)]">Share link</p>
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">{t('share.shareLink')}</p>
                         <p className="mt-1 truncate text-xs text-[var(--text-secondary)]">{shareLink.share_url}</p>
                         {shareExpiresLabel && (
-                          <p className="mt-1 text-xs text-[var(--text-secondary)]">Expires {shareExpiresLabel}</p>
+                          <p className="mt-1 text-xs text-[var(--text-secondary)]">{t('share.expires', { date: shareExpiresLabel })}</p>
                         )}
                       </div>
                       <Button size="sm" variant="secondary" type="button" onClick={handleCopyShareLink}>
                         <Copy size={14} />
-                        <span>{shareCopied ? 'Copied' : 'Copy'}</span>
+                        <span>{shareCopied ? t('common.copied') : t('common.copy')}</span>
                       </Button>
                     </div>
                   )}
                 </SurfaceCard>
 
-                <SurfaceCard className="space-y-3 p-4">
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[var(--text-primary)]">CC</p>
-                      <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-                        <label className="sr-only" htmlFor="watch-subtitle-track">Subtitle track</label>
-                        <select
-                          id="watch-subtitle-track"
-                          value={selectedSubtitleKey}
-                          onChange={(event) => {
-                            manualSubtitleSelectionLessonRef.current = String(activeLessonId || lesson?.id || '');
-                            setPreferredSubtitleLanguage('');
-                            setSelectedSubtitleKey(event.target.value);
-                          }}
-                          disabled={subtitleOptions.length === 0}
-                          className="focus-ring motion-watch-control h-10 min-w-[12rem] rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
-                        >
-                          <option value="off">Off</option>
-                          {subtitleOptions.map((option) => (
-                            <option key={option.key} value={option.key}>{option.label}</option>
-                          ))}
-                        </select>
-                        {selectedSubtitleOption && (
-                          <span className="motion-watch-status text-xs text-[var(--text-secondary)]">
-                            Showing {selectedSubtitleOption.label}
-                          </span>
-                        )}
-                        {!selectedSubtitleOption && subtitleOptions.length === 0 && (
-                          <span className="motion-watch-status text-xs text-[var(--text-secondary)]">No subtitle tracks available yet.</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-2 lg:min-w-[22rem]">
-                      <span className="text-xs font-medium text-[var(--text-secondary)]">Need another subtitle?</span>
-                      <div className="flex flex-col gap-2 sm:flex-row">
-                        <label className="sr-only" htmlFor="watch-subtitle-language">Language</label>
-                        <select
-                          id="watch-subtitle-language"
-                          value={selectedRequestLanguage?.code || ''}
-                          onChange={(event) => setRequestLanguageCode(event.target.value)}
-                          disabled={requestingSubtitleLanguage || Boolean(pendingSubtitleRequest) || missingSubtitleLanguages.length === 0}
-                          className="focus-ring motion-watch-control h-10 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
-                        >
-                          {missingSubtitleLanguages.length > 0 ? (
-                            missingSubtitleLanguages.map((language) => (
-                              <option key={language.code} value={language.code}>
-                                {language.label}
-                              </option>
-                            ))
-                          ) : (
-                            <option value="">All listed languages available</option>
-                          )}
-                        </select>
-                        <Button
-                          size="sm"
-                          onClick={handleRequestSubtitleLanguage}
-                          disabled={requestingSubtitleLanguage || Boolean(pendingSubtitleRequest) || missingSubtitleLanguages.length === 0}
-                          className="shrink-0"
-                        >
-                          <Sparkles size={14} />
-                          <span>{requestingSubtitleLanguage ? 'Generating...' : 'Generate CC with AI'}</span>
-                        </Button>
-                      </div>
+                {!focusMode && chapters.length > 0 && (
+                  <ChapterList
+                    chapters={chapters}
+                    activeChapterId={activeChapterId}
+                    onJump={jumpToTime}
+                    collapsed={chaptersCollapsed}
+                    onToggle={() => setChaptersDisclosure({ lessonId: activeLessonId, collapsed: !chaptersCollapsed })}
+                  />
+                )}
+              </>
+            )}
+          </div>
+
+          {!loadingLesson && (
+            <aside
+              data-testid="watch-notes-column"
+              className="min-w-0 space-y-3 lg:col-start-2 lg:row-start-1 lg:row-span-2"
+            >
+              {focusMode ? (
+                <WatchStudyPanel
+                  lesson={lesson}
+                  videoRef={videoRef}
+                  avatarFeatureEnabled={avatarFeatureEnabled}
+                  notes={notes}
+                  onNotesChange={setNotes}
+                  onSave={saveNotes}
+                  savedAtLabel={savedAtLabel}
+                  unsaved={hasUnsavedNotes}
+                  saveActionLabel={user ? t('watch.saveNote') : t('watch.signInToSave')}
+                  saveHint={saveHint || (!user ? t('watch.draftCached') : '')}
+                />
+              ) : (
+                <>
+                  <TranscriptPanel
+                    lines={transcriptLines}
+                    playbackTime={playbackTime}
+                    onJump={jumpToTime}
+                    collapsed={transcriptCollapsed}
+                    onToggle={() => setTranscriptCollapsed((prev) => !prev)}
+                  />
+                  <NotesPanel
+                    notes={notes}
+                    onNotesChange={setNotes}
+                    onSave={saveNotes}
+                    savedAtLabel={savedAtLabel}
+                    unsaved={hasUnsavedNotes}
+                    saveActionLabel={user ? t('watch.saveNote') : t('watch.signInToSave')}
+                    saveHint={saveHint || (!user ? t('watch.draftCached') : '')}
+                    collapsed={notesCollapsed}
+                    onToggle={() => setNotesCollapsed((prev) => !prev)}
+                  />
+                  <WatchContextPanel
+                    context={playlistContext}
+                    currentLessonId={activeLessonId}
+                    onOpenLesson={openLessonById}
+                  />
+                </>
+              )}
+            </aside>
+          )}
+
+          {!loadingLesson && (
+            <div className="min-w-0 space-y-3 lg:col-start-1 lg:row-start-2">
+              <SurfaceCard className="space-y-3 p-4">
+                <div className="flex min-w-0 flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-end xl:justify-between">
+                  <div className="min-w-0">
+                    <label htmlFor="watch-subtitle-track" className="text-sm font-semibold text-[var(--text-primary)]">{t('watch.subtitleTrack')}</label>
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <select
+                        id="watch-subtitle-track"
+                        value={selectedSubtitleKey}
+                        onChange={(event) => {
+                          manualSubtitleSelectionLessonRef.current = String(activeLessonId || lesson?.id || '');
+                          setPreferredSubtitleLanguage('');
+                          setSelectedSubtitleKey(event.target.value);
+                        }}
+                        disabled={subtitleOptions.length === 0}
+                        className="focus-ring motion-watch-control h-10 min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
+                      >
+                        <option value="off">{t('watch.off')}</option>
+                        {subtitleOptions.map((option) => (
+                          <option key={option.key} value={option.key}>{option.label}</option>
+                        ))}
+                      </select>
+                      {selectedSubtitleOption && (
+                        <span className="motion-watch-status text-xs text-[var(--text-secondary)]">
+                          {t('watch.showingSubtitle', { label: selectedSubtitleOption.label })}
+                        </span>
+                      )}
+                      {!selectedSubtitleOption && subtitleOptions.length === 0 && (
+                        <span className="motion-watch-status text-xs text-[var(--text-secondary)]">{t('watch.noSubtitles')}</span>
+                      )}
                     </div>
                   </div>
-                  {subtitleRequestMessage && (
-                    <p className="motion-watch-status text-xs text-[var(--text-secondary)]">{subtitleRequestMessage}</p>
-                  )}
-                </SurfaceCard>
-
-                <div ref={commentsSectionRef}>
-                  <SurfaceCard className="space-y-3 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-[var(--text-primary)]">Comments</p>
-                        <p className="mt-1 text-xs text-[var(--text-secondary)]">Share a note about this lesson.</p>
-                      </div>
-                      <span className="rounded-full bg-[var(--surface-container-highest)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)]">
-                        {commentCount} comment{commentCount === 1 ? '' : 's'}
-                      </span>
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">{t('watch.needAnotherSubtitle')}</span>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <label className="sr-only" htmlFor="watch-subtitle-language">{t('watch.language')}</label>
+                      <select
+                        id="watch-subtitle-language"
+                        value={selectedRequestLanguage?.code || ''}
+                        onChange={(event) => setRequestLanguageCode(event.target.value)}
+                        disabled={requestingSubtitleLanguage || Boolean(pendingSubtitleRequest) || missingSubtitleLanguages.length === 0}
+                        className="focus-ring motion-watch-control h-10 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 text-sm text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
+                      >
+                        {missingSubtitleLanguages.length > 0 ? (
+                          missingSubtitleLanguages.map((language) => (
+                            <option key={language.code} value={language.code}>
+                              {language.label}
+                            </option>
+                          ))
+                        ) : (
+                          <option value="">{t('watch.allLanguagesAvailable')}</option>
+                        )}
+                      </select>
+                      <Button
+                        size="sm"
+                        onClick={handleRequestSubtitleLanguage}
+                        disabled={requestingSubtitleLanguage || Boolean(pendingSubtitleRequest) || missingSubtitleLanguages.length === 0}
+                        className="shrink-0"
+                      >
+                        <Sparkles size={14} />
+                        <span>{requestingSubtitleLanguage ? t('common.generating') : t('watch.generateCc')}</span>
+                      </Button>
                     </div>
+                  </div>
+                </div>
+                {subtitleRequestMessage && (
+                  <p className="motion-watch-status text-xs text-[var(--text-secondary)]">{subtitleRequestMessage}</p>
+                )}
+              </SurfaceCard>
 
-                    <form className="space-y-2" onSubmit={handleSubmitComment}>
+              <div ref={commentsSectionRef} tabIndex={-1} className="scroll-mt-24">
+                <SurfaceCard className="space-y-3 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold text-[var(--text-primary)]">{t('watch.commentsTitle')}</p>
+                      <p className="mt-1 text-xs text-[var(--text-secondary)]">{t('watch.commentsIntro')}</p>
+                    </div>
+                    <span className="rounded-full bg-[var(--surface-container-highest)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)]">
+                      {t('watch.commentCount', { count: commentCount, plural: commentCount === 1 ? '' : 's' })}
+                    </span>
+                  </div>
+
+                  <form className="space-y-2" onSubmit={handleSubmitComment}>
                     <label className="block text-xs font-medium text-[var(--text-secondary)]">
-                      Add comment
+                      {t('watch.addComment')}
                       <textarea
                         value={commentText}
                         onChange={(event) => setCommentText(event.target.value)}
                         maxLength={2000}
-                        placeholder={user ? 'Write a comment...' : 'Sign in to post a comment.'}
+                        placeholder={user ? t('watch.writeComment') : t('watch.signInCommentPlaceholder')}
                         disabled={!user || commentSubmitting}
+                        dir="auto"
                         className="focus-ring mt-1 min-h-[72px] w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3 text-sm text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-65"
                       />
                     </label>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs text-[var(--text-secondary)]">
-                        {user ? `${commentText.length}/2000` : 'You can read comments without signing in.'}
+                        {user ? `${commentText.length}/2000` : t('watch.readCommentsSignedOut')}
                       </p>
                       {user ? (
                         <Button size="sm" type="submit" disabled={commentSubmitting || !commentText.trim()}>
                           <Send size={14} />
-                          <span>{commentSubmitting ? 'Posting...' : 'Post comment'}</span>
+                          <span>{commentSubmitting ? t('watch.posting') : t('watch.postComment')}</span>
                         </Button>
                       ) : (
                         <Button
@@ -1627,115 +1694,64 @@ export default function Watch({ searchQuery, user, onLoginRequest }) {
                             if (typeof onLoginRequest === 'function') onLoginRequest(loginRedirectPath);
                           }}
                         >
-                          Sign in to comment
+                          {t('watch.signInToComment')}
                         </Button>
                       )}
                     </div>
-                    </form>
+                  </form>
 
-                    {commentError && (
-                      <p className="rounded-xl bg-[color:var(--feedback-danger-bg)] px-3 py-2 text-xs font-medium text-[color:var(--feedback-danger-fg)]">
-                        {commentError}
-                      </p>
-                    )}
+                  {commentError && (
+                    <p className="rounded-xl bg-[color:var(--feedback-danger-bg)] px-3 py-2 text-xs font-medium text-[color:var(--feedback-danger-fg)]">
+                      {commentError}
+                    </p>
+                  )}
 
                   <div className="space-y-2">
                     {commentsLoading ? (
-                      <p className="text-sm text-[var(--text-secondary)]">Loading comments...</p>
+                      <p className="text-sm text-[var(--text-secondary)]">{t('watch.loadingComments')}</p>
                     ) : comments.length === 0 ? (
-                      <p className="text-sm text-[var(--text-secondary)]">No comments yet.</p>
+                      <p className="text-sm text-[var(--text-secondary)]">{t('watch.noComments')}</p>
                     ) : (
                       visibleComments.map((comment) => (
                         <article key={comment.id} className="rounded-xl bg-[var(--surface-container-high)] p-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-sm font-semibold text-[var(--text-primary)]">{comment.display_name || comment.username || 'Viewer'}</p>
+                            <p dir="auto" className="ugc-text text-sm font-semibold text-[var(--text-primary)]">{comment.display_name || comment.username || t('watch.viewer')}</p>
                             {comment.created_at && (
                               <span className="text-xs text-[var(--text-secondary)]">{formatCommentDate(comment.created_at)}</span>
                             )}
                           </div>
-                          <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{comment.text}</p>
+                          <p dir="auto" className="ugc-text mt-2 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{comment.text}</p>
                         </article>
                       ))
                     )}
                   </div>
 
-                    {hiddenCommentCount > 0 && (
-                      <div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          type="button"
-                          onClick={() => setCommentsExpanded((previous) => !previous)}
-                        >
-                          {commentsExpanded ? 'Show fewer comments' : `Show ${hiddenCommentCount} more comment${hiddenCommentCount === 1 ? '' : 's'}`}
-                        </Button>
-                      </div>
-                    )}
-                  </SurfaceCard>
-                </div>
-              </>
-            )}
+                  {hiddenCommentCount > 0 && (
+                    <div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        type="button"
+                        onClick={() => setCommentsExpanded((previous) => !previous)}
+                      >
+                        {commentsExpanded ? t('watch.showFewerComments') : t('watch.showMoreComments', { count: hiddenCommentCount, plural: hiddenCommentCount === 1 ? '' : 's' })}
+                      </Button>
+                    </div>
+                  )}
+                </SurfaceCard>
+              </div>
 
-            {!focusMode && (
-              <RelatedLessonsRow
-                lessons={relatedLessons}
-                onOpenLesson={openLessonById}
-              />
-            )}
-          </div>
-
-          <aside data-testid="watch-notes-column" className={focusMode ? 'space-y-5' : 'lg:col-span-4 space-y-5'}>
-            {focusMode ? (
-              <WatchStudyPanel
-                lesson={lesson}
-                videoRef={videoRef}
-                avatarFeatureEnabled={avatarFeatureEnabled}
-                notes={notes}
-                onNotesChange={setNotes}
-                onSave={saveNotes}
-                savedAtLabel={savedAtLabel}
-                unsaved={hasUnsavedNotes}
-                saveActionLabel={user ? 'Save Note' : 'Sign In To Save'}
-                saveHint={saveHint || (!user ? 'Drafts remain cached locally while you sign in.' : '')}
-              />
-            ) : (
-              <>
-                <NotesPanel
-                  notes={notes}
-                  onNotesChange={setNotes}
-                  onSave={saveNotes}
-                  savedAtLabel={savedAtLabel}
-                  unsaved={hasUnsavedNotes}
-                  saveActionLabel={user ? 'Save Note' : 'Sign In To Save'}
-                  saveHint={saveHint || (!user ? 'Drafts remain cached locally while you sign in.' : '')}
-                  collapsed={notesCollapsed}
-                  onToggle={() => setNotesCollapsed((prev) => !prev)}
-                />
-                <WatchContextPanel
-                  context={playlistContext}
-                  currentLessonId={activeLessonId}
+              {!focusMode && (
+                <RelatedLessonsRow
+                  lessons={relatedLessons}
                   onOpenLesson={openLessonById}
                 />
-                <TranscriptPanel
-                  lines={transcriptLines}
-                  playbackTime={playbackTime}
-                  onJump={jumpToTime}
-                  collapsed={transcriptCollapsed}
-                  onToggle={() => setTranscriptCollapsed((prev) => !prev)}
-                />
-                <ChapterList
-                  chapters={chapters}
-                  activeChapterId={activeChapterId}
-                  onJump={jumpToTime}
-                  collapsed={chaptersCollapsed}
-                  onToggle={() => setChaptersCollapsed((prev) => !prev)}
-                />
-              </>
-            )}
-          </aside>
+              )}
+            </div>
+          )}
         </section>
       )}
 
-    </div>
+    </PageContainer>
   );
 }
