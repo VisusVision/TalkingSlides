@@ -113,7 +113,6 @@ const STUDIO_PROJECT_PAGE_SIZE = 12;
 const STUDIO_PROJECT_CACHE_TTL_MS = 45 * 1000;
 const STUDIO_PROJECT_LIST_CACHE_MAX = 8;
 const STUDIO_PROJECT_DETAIL_CACHE_MAX = 24;
-const AVATAR_RERENDER_FALLBACK_LABEL = 'Rerender avatar only';
 const STUDIO_PROJECT_CACHE_WINDOW = 5;
 const UNSTABLE_JOB_STATUSES = new Set(['pending', 'running', 'processing', 'queued', 'started']);
 const STABLE_MODERATION_STATUSES = new Set(['approved', 'admin_approved', 'revision_required', 'needs_admin_review', 'admin_rejected', 'failed']);
@@ -6866,7 +6865,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                         </p>
                         <Button variant="secondary" onClick={handleAvatarOnlyRerender} disabled={avatarOnlyRerenderDisabled}>
                           <RefreshCcw size={16} />
-                          <span>{avatarRerendering ? studioCopy.avatarSummaryQueueing : (studioCopy.avatarSummaryRerender || AVATAR_RERENDER_FALLBACK_LABEL)}</span>
+                          <span>{avatarRerendering ? studioCopy.avatarSummaryQueueing : (studioCopy.avatarSummaryRerender || t('studio.rerenderAvatarOnly'))}</span>
                         </Button>
                       </div>
                     </div>

@@ -368,7 +368,9 @@ def test_frontend_studio_keeps_avatar_only_rerender_button():
 
     assert "rerenderProjectAvatar" in source
     assert "handleAvatarOnlyRerender" in source
-    assert "Rerender avatar only" in source
+    translations = _frontend_source("i18n", "translations.js")
+    assert "studio.rerenderAvatarOnly" in source
+    assert "Rerender avatar only" in translations
 
 
 def test_frontend_secure_playback_path_keeps_hls_and_heartbeat():
