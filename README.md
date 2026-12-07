@@ -1,8 +1,65 @@
-# VISUS VidLab
+<p align="center">
+  <img src="docs/assets/readme/hero.svg" alt="TalkingSlides — Turn lessons into learning experiences. by VISUS VISION." width="100%">
+</p>
 
-VISUS VidLab, still referenced in parts of the repository as `AI_ACADEMY`, turns lesson sources into narrated, secure, AI-assisted video lessons. Teachers and publishers can upload documents or slide decks, edit transcript pages in Studio, render playable lessons, publish them to learners, and optionally attach talking-avatar overlays.
+<h1 align="center">TalkingSlides</h1>
 
-The active integration branch for contribution work is `developer`.
+<p align="center"><em>From ordinary course material to engaging, narrated video lessons.</em></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-536ccd?style=flat-square" alt="AGPL-3.0"></a>
+  <a href="https://github.com/VisusVision/TalkingSlides/releases/tag/setup-assistant-v0.2.0"><img src="https://img.shields.io/badge/Setup%20Assistant-0.2.0-536ccd?style=flat-square" alt="Published Setup Assistant 0.2.0"></a>
+  <a href="docs/SETUP_ASSISTANT.md"><img src="https://img.shields.io/badge/Packages-Windows%20%7C%20Linux-267b88?style=flat-square" alt="Windows and Linux packages"></a>
+  <a href="https://github.com/VisusVision/TalkingSlides/tree/developer"><img src="https://img.shields.io/badge/Branch-developer-64748b?style=flat-square" alt="Developer branch"></a>
+</p>
+
+<p align="center">
+  <a href="#launch-film">Launch film</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#what-it-does">Features</a> ·
+  <a href="#how-it-works">Workflow</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#license">License</a>
+</p>
+
+## Launch film
+
+<p align="center">
+  <img src="docs/assets/readme/launch-film-preview.svg" alt="TalkingSlides launch film concept artwork: upload, Studio design and narration, and Watch. Public film in production." width="100%">
+</p>
+
+<sub>Illustrative product visualization. The launch film is being prepared for public viewing; this image is a preview cover, not a playable video or a recording of the current release.</sub>
+
+<!-- LAUNCH_FILM: Replace this cover section with a rights-cleared poster and a verified public video link when the final film is published. Keep the concept-visualization disclosure where applicable. -->
+
+## Get started
+
+**Download the TalkingSlides Setup Assistant** for guided onboarding, configuration, diagnostics and local service control.
+
+<p align="center">
+  <a href="https://github.com/VisusVision/TalkingSlides/releases/download/setup-assistant-v0.2.0/TalkingSlides-Setup-0.2.0-windows-x64.exe"><img src="https://img.shields.io/badge/Download-Windows%20x64-536ccd?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 Setup Assistant 0.2.0"></a>
+  <a href="https://github.com/VisusVision/TalkingSlides/releases/download/setup-assistant-v0.2.0/TalkingSlides-Setup-0.2.0-linux-x64.tar.gz"><img src="https://img.shields.io/badge/Download-Linux%20x64-267b88?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux x64 Setup Assistant 0.2.0"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/VisusVision/TalkingSlides/releases/tag/setup-assistant-v0.2.0">Release notes and CLI download</a> ·
+  <a href="https://github.com/VisusVision/TalkingSlides/releases/download/setup-assistant-v0.2.0/SHA256SUMS.txt">SHA-256 checksums</a> ·
+  <a href="docs/SETUP_ASSISTANT.md">Setup guide</a>
+</p>
+
+1. Obtain the package for your operating system and verify its checksum.
+2. Open the assistant, select a compatible checkout or clone the project, and run the prerequisite checks.
+3. Review the required configuration and explicitly confirm runtime actions.
+4. Start the required services and open the frontend when it is ready.
+
+Docker and Compose are required for the local stack. Git is required for cloning. Optional AI services may require extra models, configuration, GPU support and separate setup. The assistant guides these steps; it does not silently install system software or AI models. The released packages are Windows and Linux x64; a native macOS package is not provided.
+
+> [!NOTE]
+> This is the `developer` branch. Published Setup Assistant 0.2.0 defaults to the public `main` checkout; it does not install every feature under development here. Use an explicitly selected `developer` checkout for development work. Unpublished release candidates and the concept film are not public downloads.
+
+## About TalkingSlides
+
+TalkingSlides, also referenced in older code and documents as VISUS VidLab or `AI_ACADEMY`, combines lesson extraction, narration, subtitles, video rendering and a web-based creator and learner experience. Teachers can turn existing course material into lessons rather than rebuilding everything from scratch.
 
 ## What It Does
 
@@ -13,6 +70,14 @@ The active integration branch for contribution work is `developer`.
 - Provides moderation gates for source text, visual assets, OCR/frame checks, and publish safety.
 - Offers creator analytics and optional local intelligence reports.
 - Runs optional talking-avatar generation as a separate non-blocking GPU worker path.
+
+## How it works
+
+<p align="center">
+  <img src="docs/assets/readme/workflow.svg" alt="Upload, Studio editing, narration and rendering, then review, publication and learning" width="100%">
+</p>
+
+Studio is the creator workspace; Watch is the learner-facing playback experience. Rendering and publication are subject to the configured review and safety policies. Optional talking-avatar generation is a separate worker path.
 
 ## Current Runtime Status
 
@@ -25,7 +90,14 @@ The active integration branch for contribution work is `developer`.
 | Avatar | Optional and non-blocking. `worker-avatar` is behind the Compose `avatar` profile. LivePortrait/MuseTalk/OpenMMLab dependencies belong in the Docker worker image, not in Windows Python. First heavy avatar image builds can be large. |
 | CI Docker smoke | CI validates Docker build contracts but intentionally skips full heavy avatar runtime dependencies. |
 
-## Quick Start
+## Local development quick start
+
+For source-based development, clone the active integration branch or use an existing compatible checkout:
+
+```bash
+git clone --branch developer https://github.com/VisusVision/TalkingSlides.git
+cd TalkingSlides
+```
 
 Use TalkingSlides Setup Assistant for cross-platform setup and read-only diagnostics:
 
@@ -35,7 +107,13 @@ python -m tools.setup_assistant check --profile tts --full
 python -m tools.setup_assistant report --format json
 ```
 
-Desktop/build dependencies are isolated in `requirements-setup-assistant.txt`. After installing them in a project virtual environment, launch:
+Desktop/build dependencies are isolated in `requirements-setup-assistant.txt`. Activate a project virtual environment and install these dependencies before launching:
+
+```text
+python -m pip install -r requirements-setup-assistant.txt
+```
+
+Launch:
 
 ```text
 python -m tools.setup_assistant gui
@@ -190,4 +268,4 @@ Production deployments must not use committed env files, development secrets, wi
 
 ## License
 
-License terms are not finalized yet. Until a license is published, all rights are reserved by the project owner.
+TalkingSlides is dual-licensed. The default project license is [GNU AGPL-3.0](LICENSE); separate commercial licensing is described in [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md). Third-party dependencies, model weights, generated media and external assets retain their applicable terms. Consult their licenses separately before distributing software or media.
