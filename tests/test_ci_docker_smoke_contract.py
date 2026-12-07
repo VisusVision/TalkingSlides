@@ -305,7 +305,7 @@ def test_visus_launcher_entry_points_and_safety_contract() -> None:
     assert "Deprecated compatibility entry point" in launcher
     assert "talkingslides-setup check --profile core" in launcher
     assert "talkingslides-setup runtime status --profile core" in launcher
-    assert "talkingslides-setup runtime stop --profile avatar --confirm" in launcher
+    assert "talkingslides-setup runtime stop --profile avatar --repository . --confirm" in launcher
     assert "python -m tools.setup_assistant" in launcher
     assert "TalkingSlides-Setup.exe" in launcher
     assert "exit $exitCode" in launcher

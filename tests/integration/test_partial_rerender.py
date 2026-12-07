@@ -24,7 +24,7 @@ django.setup()
 from django.contrib.auth.models import User  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from django.test.utils import override_settings  # noqa: E402
-from rest_framework.test import APIClient  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractClient as APIClient  # noqa: E402
 
 from core import views as core_views  # noqa: E402
 from core.avatar_runtime_settings import project_avatar_runtime_settings  # noqa: E402

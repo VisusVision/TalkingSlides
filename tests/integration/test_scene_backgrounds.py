@@ -22,7 +22,8 @@ django.setup()
 from django.contrib.auth.models import User  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
 from django.test.utils import override_settings  # noqa: E402
-from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
+from rest_framework.test import force_authenticate  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from core import views  # noqa: E402
 from core.models import Job, Project, TranscriptPage, UserProfile  # noqa: E402

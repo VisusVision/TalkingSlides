@@ -18,7 +18,8 @@ django.setup()
 from django.contrib.auth.models import User
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.test.utils import override_settings
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import force_authenticate
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from core import views  # noqa: E402
 from core.avatar_runtime_settings import default_avatar_runtime_settings, normalize_safe_avatar_motion_preset  # noqa: E402
@@ -121,7 +122,7 @@ def test_frontend_video_stage_fullscreen_targets_player_shell():
     assert "controlsList=\"nodownload nofullscreen noplaybackrate noremoteplayback\"" in source
     assert "visus-shell-video::-webkit-media-controls-fullscreen-button" in source
     assert "data-testid=\"player-shell-fullscreen\"" in source
-    assert "<WatermarkOverlay lesson={watermarkLesson} />" in source
+    assert "<WatermarkOverlay lesson={watermarkLesson} captionsActive={Boolean(selectedTrack)} />" in source
     assert source.index("data-testid=\"player-fullscreen-shell\"") < source.index("<AvatarOverlayLayer")
 
 
@@ -145,7 +146,7 @@ def test_frontend_hls_player_fullscreen_targets_player_shell():
     assert "controlsList=\"nodownload nofullscreen noplaybackrate noremoteplayback\"" in source
     assert "visus-shell-video::-webkit-media-controls-fullscreen-button" in source
     assert "data-testid=\"player-shell-fullscreen\"" in source
-    assert "<WatermarkOverlay lesson={watermarkLesson} />" in source
+    assert "<WatermarkOverlay lesson={watermarkLesson} captionsActive={Boolean(selectedTrack)} />" in source
     assert source.index("data-testid=\"player-fullscreen-shell\"") < source.index("<AvatarOverlayLayer")
 
 
@@ -342,7 +343,7 @@ def test_frontend_watch_exposes_single_focus_mode_for_study_layout():
     assert "Study Mode" not in source
     assert "handleStudyModeToggle" not in source
     assert "setStudyMode" not in source
-    assert "xl:grid-cols-[minmax(0,4fr)_minmax(16rem,1fr)]" in source
+    assert "lg:grid-cols-[minmax(0,1fr)_minmax(15rem,20rem)]" in source
     assert "mode=\"study-panel\"" in source
     assert "data-testid=\"study-mode-panel\"" in source
     assert "data-testid=\"study-mode-notes\"" in source

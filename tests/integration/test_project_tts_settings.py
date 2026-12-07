@@ -22,8 +22,10 @@ django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
 from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+from django.test import TestCase
 from django.test.utils import override_settings  # noqa: E402
-from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
+from rest_framework.test import force_authenticate  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from core import views  # noqa: E402
 from core.models import Project, UserProfile, default_project_tts_settings  # noqa: E402
@@ -416,7 +418,8 @@ def test_project_rerender_enqueues_celery_with_project_tts_settings(tmp_path, mo
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path)):
-        response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 202
     assert sent["name"] == "worker.tasks.process_pptx_to_video"

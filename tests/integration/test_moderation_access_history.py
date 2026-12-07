@@ -88,6 +88,7 @@ def _make_review(
 ) -> AdminReviewRequest:
     return AdminReviewRequest.objects.create(
         project=project,
+        draft_revision=project.draft_revision,
         run=AgentRun.objects.filter(project=project).order_by("-id").first(),
         requested_by=project.user,
         reviewed_by=reviewed_by,

@@ -9,6 +9,7 @@ import django
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
+from django.test import TestCase
 from django.test.utils import override_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +24,8 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django.setup()
 
 from django.contrib.auth.models import User  # noqa: E402
-from rest_framework.test import APIRequestFactory, force_authenticate  # noqa: E402
+from rest_framework.test import force_authenticate  # noqa: E402
+from tests.integration.studio_contract_client import StudioContractRequestFactory as APIRequestFactory  # noqa: E402
 
 from core import views  # noqa: E402
 from core.models import Project, TranscriptPage, UserProfile  # noqa: E402
@@ -142,7 +144,8 @@ def test_avatar_enabled_project_rerender_enqueues_avatar_queue(tmp_path, monkeyp
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path), CELERY_RENDER_QUEUE="render", CELERY_AVATAR_QUEUE="avatar"):
-        response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 202
     assert captured.sent[0]["name"] == "worker.tasks.process_pptx_to_video"
@@ -167,7 +170,8 @@ def test_project_rerender_force_full_mode_is_preserved(tmp_path, monkeypatch):
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path), CELERY_RENDER_QUEUE="render", CELERY_AVATAR_QUEUE="avatar"):
-        response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectRerenderView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 202
     assert captured.sent[0]["kwargs"]["render_mode"] == "full"
@@ -202,7 +206,8 @@ def test_transcript_rerender_enqueues_render_queue_when_avatar_disabled(tmp_path
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path), CELERY_RENDER_QUEUE="render", CELERY_AVATAR_QUEUE="avatar"):
-        response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert captured.sent[0]["options"]["queue"] == "render"
@@ -247,7 +252,8 @@ def test_structural_transcript_rerender_uses_queue_for_avatar_state(
     force_authenticate(request, user=teacher)
 
     with override_settings(STORAGE_ROOT=str(tmp_path), CELERY_RENDER_QUEUE="render", CELERY_AVATAR_QUEUE="avatar"):
-        response = views.ProjectTranscriptActionView.as_view()(request, project_id=project.id)
+        with TestCase.captureOnCommitCallbacks(execute=True):
+            response = views.ProjectTranscriptActionView.as_view()(request, project_id=project.id)
 
     assert response.status_code == 200
     assert response.data["rerender_strategy"] == "full"
