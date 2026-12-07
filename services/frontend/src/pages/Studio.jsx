@@ -8100,7 +8100,7 @@ export default function Studio({ user, searchQuery = '', onLoginRequest }) {
                               />
                             </Dialog.Header>
                             <Dialog.Body className="space-y-3 overscroll-contain py-4">
-                              {!readOnlyReview && selectedScene.page?.id > 0 && appearanceSceneKey === `${selectedLesson.id}:${selectedScene.key}` && (
+                              {!readOnlyReview && selectedLesson && selectedScene.page?.id > 0 && appearanceSceneKey === `${selectedLesson.id}:${selectedScene.key}` && (
                                 <DesignerComparison
                                   key={`${selectedLesson.id}:${selectedScene.page.id}`}
                                   projectId={selectedLesson.id}
